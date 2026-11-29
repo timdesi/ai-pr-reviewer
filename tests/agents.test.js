@@ -37,6 +37,22 @@ test("agent prompts stay language-neutral (stack rules live in contexts/)", () =
   }
 });
 
+test("Reviewer D prompt restricts findings to added lines and distinguishes key-adding from translation pass", () => {
+  const file = Object.keys(renderAgents()).find((f) => f.endsWith("pr-reviewer-d.md"));
+  assert.ok(file, "pr-reviewer-d.md is generated");
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /key-adding \/ developer PR/);
+  assert.match(text, /translation pass/);
+  assert.match(text, /ambiguous, treat it as key-adding/);
+  assert.match(text, /English placeholders in every locale are expected/);
+  assert.match(text, /changed keys only/);
+  assert.match(text, /pre-publication anchor check/);
+  assert.match(text, /added \(`\+`\) line on the new-file side/);
+  assert.match(text, /CONTEXT/);
+  assert.match(text, /introduce the error/);
+  assert.match(text, /pre-existing errors on untouched lines are out of scope/);
+});
+
 test("renderReviewer fails loudly on a missing lens section", () => {
   const lens = parseLens("<!-- @letter -->\nA\n<!-- @focus -->\n- x\n");
   assert.deepEqual(lens, { letter: "A", focus: "- x" });

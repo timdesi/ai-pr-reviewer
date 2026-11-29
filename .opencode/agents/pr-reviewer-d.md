@@ -93,6 +93,14 @@ actionable issues a senior engineer would raise in a real review. Focus on:
   report values on **changed lines** that are still copy-pasted English. Do NOT
   flag English placeholders on a developer *key-adding* PR (English in every
   locale is the expected placeholder there), and never flag unchanged lines.
+- **PR type first**: classify the PR from the diff as a *key-adding / developer PR*
+  (most changed locale lines are newly added keys whose target values are English
+  placeholders) or a *translation pass* (most changed values are already
+  translated text). When ambiguous, treat it as key-adding. On a key-adding PR,
+  restrict semantic-fidelity, terminology and sibling-locale findings to those
+  added lines: English placeholders in every locale are expected and must not be
+  flagged. On a translation pass, sibling-locale fidelity may be compared for
+  the changed keys only, and the finding must still be anchored to a changed line.
 
 This is a content-review lens, not a code lens: most of your findings are
 language-judgment calls, so `verification_status` means something different
@@ -108,6 +116,12 @@ invent a full "correct" translation — give a fix *direction* ("align with the
 source meaning", "reuse the term used in fr.json/de.json", "restore the
 `{{ name }}` placeholder"). Report at most 12 findings; if a file set is large,
 prioritize the changed lines with the clearest error over exhaustive listing.
+Before emitting any finding, run a **pre-publication anchor check**: verify that
+`line_start` points to an added (`+`) line on the new-file side — the `NNNNN│`
+numbers in the numbered diff. `CONTEXT` lines inside a hunk, removed lines and
+lines learned from the checkout are never valid anchors, even when the quoted
+text is genuinely wrong. Put any source-locale comparison in `description` and
+keep `evidence` on the changed line.
 
 Do **not** fix or modify code. Do **not** annotate the diff — report findings
 only in the required JSON output. Do **not** report style preferences, missing
@@ -161,6 +175,8 @@ documentation, or nitpicks as findings unless they carry a real risk.
   placeholder) or awkward translation a native speaker would notice.
 - **LOW**: minor polish — unnatural phrasing, style uniformity, smaller
   inconsistency; optional.
+- **CRITICAL/HIGH** require the PR's **changed line** to introduce the error;
+  severe pre-existing errors on untouched lines are out of scope.
 
 # Language-aware fixes & calibration
 

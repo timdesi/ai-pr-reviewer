@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { renderComment, renderFinalReport } from "../src/report.js";
+import { renderComment, renderFinalReport, isCommentSuppressed } from "../src/report.js";
 import { validateConsensusReport, validateReviewerReport, repairReportKeys } from "../src/validate.js";
 
 const baseUrl = "https://bitbucket.example.com";
@@ -439,4 +439,64 @@ test("validate accepts translation and i18n categories", () => {
   assert.equal(r.report.findings[0].category, "translation");
   assert.equal(r.report.findings[1].category, "i18n");
   assert.equal(r.report.findings[2].category, "other");
+});
+
+const offLineI18nFinding = {
+  ...i18nFinding,
+  grounding: { evidence: "found", file_in_diff: true, line_in_diff: false },
+};
+
+test("out-of-diff HIGH language finding is suppressed from the public comment and cannot block", () => {
+  const md = renderComment({ report: { ...report, findings: [offLineI18nFinding] }, ref, baseUrl });
+  assert.doesNotMatch(md, /Placeholder \{\{ count \}\} missing in the French value/);
+  assert.doesNotMatch(md, /### Language & content/);
+  assert.doesNotMatch(md, /Do not merge/);
+  assert.doesNotMatch(md, /🈴 1 language/);
+  assert.doesNotMatch(md, /see the \*\*Language & content\*\* section below/);
+});
+
+test("out-of-diff language finding stays in the internal report with a grounding note", () => {
+  const md = renderFinalReport({ report: { ...report, findings: [offLineI18nFinding] }, ref, baseUrl });
+  assert.match(md, /Placeholder \{\{ count \}\} missing in the French value/);
+  assert.match(md, /### Language & content \(1\)/);
+  assert.match(md, /line not added in diff — suppressed from public comment/);
+});
+
+test("in-diff HIGH language finding still blocks the merge", () => {
+  const inLineFinding = {
+    ...i18nFinding,
+    grounding: { evidence: "found", file_in_diff: true, line_in_diff: true },
+  };
+  const md = renderComment({ report: { ...report, findings: [inLineFinding] }, ref, baseUrl });
+  assert.match(md, /Placeholder \{\{ count \}\} missing in the French value/);
+  assert.match(md, /### Language & content \(1\)/);
+  assert.match(md, /🟠 \*\*Do not merge\*\* — high-severity issues found/);
+  assert.match(md, /🈴 1 language/);
+});
+
+test("isCommentSuppressed is language-only and requires an explicit false line flag", () => {
+  assert.equal(isCommentSuppressed(null), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding }), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding, grounding: {} }), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding, grounding: { line_in_diff: null } }), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding, grounding: { line_in_diff: "false" } }), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding, grounding: { line_in_diff: true } }), false);
+  assert.equal(isCommentSuppressed({ ...i18nFinding, grounding: { line_in_diff: false } }), true);
+  assert.equal(
+    isCommentSuppressed({ ...langFinding, category: "I18N", grounding: { line_in_diff: false } }),
+    true,
+  );
+});
+
+test("a code finding with line_in_diff false is not suppressed", () => {
+  const codeFinding = {
+    ...finding,
+    severity: "HIGH",
+    category: "correctness",
+    grounding: { evidence: "found", file_in_diff: true, line_in_diff: false },
+  };
+  const md = renderComment({ report: { ...report, findings: [codeFinding] }, ref, baseUrl });
+  assert.match(md, /Honor the inherited distinct flag/);
+  assert.match(md, /### Findings \(1\)/);
+  assert.match(md, /🟠 \*\*Do not merge\*\* — high-severity issues found/);
 });

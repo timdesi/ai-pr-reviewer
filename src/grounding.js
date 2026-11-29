@@ -40,6 +40,59 @@ function normPath(p) {
     .replace(/^\.\//, "");
 }
 
+// Same hunk shape as src/diff.js; `line_start` is a new-file-side number.
+const HUNK_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Map normalized destination paths to the set of added new-file line numbers. */
+export function changedLineMap(diff) {
+  const map = new Map();
+  let current = null;
+  let added = null;
+  let next = 0;
+  let inHunk = false;
+  for (const line of String(diff ?? "").split(/\r?\n/)) {
+    if (line.startsWith("diff ")) {
+      current = null;
+      added = null;
+      inHunk = false;
+      for (const part of line.trim().split(/\s+/).slice(2)) {
+        const dest = /^(?:dst:\/\/|b\/)(.+)$/.exec(part);
+        if (dest) {
+          current = normPath(dest[1]);
+          break;
+        }
+      }
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const p = line.slice(4).trim().replace(/\t.*$/, "");
+      if (p && p !== "/dev/null") current = normPath(p);
+      continue;
+    }
+    if (/^(?:index |--- )/.test(line)) continue;
+    const hunk = HUNK_RE.exec(line);
+    if (hunk) {
+      next = Number(hunk[1]);
+      inHunk = true;
+      added = null;
+      if (current) {
+        if (!map.has(current)) map.set(current, new Set());
+        added = map.get(current);
+      }
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("+")) {
+      if (added) added.add(next);
+      next++;
+    } else if (line.startsWith(" ") || line === "") {
+      next++;
+    }
+    // Removed lines and "\ No newline..." do not advance the new-file counter.
+  }
+  return map;
+}
+
 export function changedPathSet(changes = []) {
   const set = new Set();
   for (const c of changes) {
@@ -76,10 +129,11 @@ function readCheckoutFile(checkoutDir, file) {
  * evidence cannot be found. Returns counts for status/logging.
  */
 export function groundFindings(report, { diff = "", changes = [], checkoutDir = null } = {}) {
-  const stats = { checked: 0, notFound: 0, offDiff: 0 };
+  const stats = { checked: 0, notFound: 0, offDiff: 0, offDiffLine: 0 };
   if (!report || !Array.isArray(report.findings)) return stats;
   const diffHays = diffHaystacks(diff);
   const changed = changedPathSet(changes);
+  const linesByFile = changedLineMap(diff);
 
   for (const f of report.findings) {
     if (!f || typeof f !== "object") continue;
@@ -102,6 +156,16 @@ export function groundFindings(report, { diff = "", changes = [], checkoutDir = 
     if (!inDiff) {
       stats.offDiff++;
       capConfidence(f, OFF_DIFF_CONFIDENCE_CAP);
+    }
+    // Fail open when the anchor or the file's hunk attribution is inconclusive:
+    // line-less findings (missing key, broken JSON) stay untouched.
+    if (Number.isInteger(f.line_start) && linesByFile.has(normPath(f.file))) {
+      const inLines = linesByFile.get(normPath(f.file)).has(f.line_start);
+      f.grounding.line_in_diff = inLines;
+      if (!inLines) {
+        stats.offDiffLine++;
+        capConfidence(f, OFF_DIFF_CONFIDENCE_CAP);
+      }
     }
   }
   return stats;
