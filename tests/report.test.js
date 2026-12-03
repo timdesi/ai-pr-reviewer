@@ -276,9 +276,28 @@ test("validateConsensusReport accepts/sanitizes acceptance_criteria and repairs 
   assert.equal(bad.ok, false);
   assert.match(bad.errors.join(" "), /acceptance_criteria\[2\]\.id missing/);
   assert.deepEqual(bad.report.acceptance_criteria, [
-    { ticket: "ACME-1", id: "AC1", status: "unmet", reason: "r", short: "x".repeat(160) },
-    { ticket: "ACME-1", id: "AC2", status: "not_verifiable", reason: "", short: "" },
+    { ticket: "ACME-1", id: "AC1", status: "unmet", reason: "r", short: "x".repeat(160), previous_status: null, changed: false },
+    { ticket: "ACME-1", id: "AC2", status: "not_verifiable", reason: "", short: "", previous_status: null, changed: false },
   ]);
+
+  // AC-continuity fields survive sanitization (baseline + explicit change flag).
+  const continuity = validateConsensusReport({
+    ...report,
+    acceptance_criteria: [
+      { ticket: "ACME-1", id: "AC1", status: "met", previous_status: "partial", changed: true },
+      { ticket: "ACME-1", id: "AC2", status: "partial", previous_status: "partial", changed: "false" },
+      { ticket: "ACME-1", id: "AC3", status: "unmet", previous_status: "bogus", changed: 1 },
+    ],
+  });
+  assert.equal(continuity.ok, true);
+  assert.deepEqual(
+    continuity.report.acceptance_criteria.map((e) => ({ id: e.id, previous_status: e.previous_status, changed: e.changed })),
+    [
+      { id: "AC1", previous_status: "partial", changed: true },
+      { id: "AC2", previous_status: "partial", changed: false }, // "false" string stays false
+      { id: "AC3", previous_status: null, changed: false }, // junk previous_status -> null; `1` -> false
+    ],
+  );
 
   // Non-array is a hard error.
   const nonArray = validateConsensusReport({ ...report, acceptance_criteria: "nope" });

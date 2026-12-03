@@ -4,7 +4,7 @@ import { writeFileSync, mkdirSync, mkdtempSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { findPreviousReview, alreadyReviewedAt } from "../src/previous.js";
+import { findPreviousReview, alreadyReviewedAt, renderPreviousAcCoverage } from "../src/previous.js";
 
 function makeJob(jobsDir, name, sha) {
   const dir = path.join(jobsDir, name);
@@ -53,4 +53,61 @@ test("findPreviousReview ignores other PRs, the current job, and missing consens
   assert.equal(withAll, null, "the only completed review is excluded as the current job");
   // garbage jobsDir
   assert.equal(findPreviousReview({ jobsDir: path.join(dir, "missing"), jobPrefix: "x-", currentJob: null }), null);
+});
+
+test("findPreviousReview carries the previous acceptance-criteria verdicts forward", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "prev-"));
+  const job = path.join(dir, "PROJ-r-PR1-a1111111");
+  mkdirSync(job);
+  writeFileSync(
+    path.join(job, "consensus.json"),
+    JSON.stringify({
+      reviewed_sha: "a1111111",
+      findings: [{ title: "t", severity: "LOW", file: "a.js" }],
+      acceptance_criteria: [
+        { ticket: "ACME-1", id: "AC1", status: "met", reason: "looks good", short: "create the lot" },
+        { ticket: "ACME-1", id: "AC2", status: "unmet", reason: "missing", short: "" },
+        { ticket: "ACME-1", id: "AC3", status: "not_verifiable" },
+        { ticket: "ACME-1", status: "met" }, // no id -> dropped
+      ],
+    }),
+  );
+  const prev = findPreviousReview({ jobsDir: dir, jobPrefix: "PROJ-r-PR1-", currentJob: null });
+  assert.ok(prev);
+  assert.equal(prev.acceptanceCriteria.length, 3);
+  assert.deepEqual(prev.acceptanceCriteria[0], {
+    ticket: "ACME-1",
+    id: "AC1",
+    status: "met",
+    reason: "looks good",
+    short: "create the lot",
+  });
+  assert.equal(prev.acceptanceCriteria[2].status, "not_verifiable");
+  // A review with no AC verdicts still works (acceptanceCriteria is []).
+  const dirNoAc = mkdtempSync(path.join(os.tmpdir(), "prev-"));
+  makeJob(dirNoAc, "PROJ-r-PR1-a1111111", "a1111111");
+  const noAc = findPreviousReview({ jobsDir: dirNoAc, jobPrefix: "PROJ-r-PR1-", currentJob: null });
+  assert.deepEqual(noAc.acceptanceCriteria, []);
+});
+
+test("renderPreviousAcCoverage renders the AC baseline and stays empty without verdicts", () => {
+  const prev = {
+    sha: "b2222222",
+    acceptanceCriteria: [
+      { ticket: "ACME-1", id: "AC1", status: "met", reason: "looks good", short: "" },
+      { ticket: "ACME-1", id: "AC2", status: "partial", reason: "half done" },
+      { ticket: "ACME-1", id: "AC3", status: "not_verifiable", reason: "UI is another repo" },
+    ],
+  };
+  const out = renderPreviousAcCoverage(prev);
+  assert.match(out, /## Previous AI review — AC coverage \(b2222222\)/);
+  assert.match(out, /ACME-1 AC1 \| Met — looks good/);
+  assert.match(out, /ACME-1 AC2 \| Partial — half done/);
+  assert.match(out, /ACME-1 AC3 \| Not verified — UI is another repo/);
+  assert.match(out, /baseline/);
+  assert.match(out, /previous_status/);
+  // No verdicts (or no previous review) -> empty block, never noise.
+  assert.equal(renderPreviousAcCoverage(null), "");
+  assert.equal(renderPreviousAcCoverage({}), "");
+  assert.equal(renderPreviousAcCoverage({ acceptanceCriteria: [] }), "");
 });

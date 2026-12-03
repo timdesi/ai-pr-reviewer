@@ -5,6 +5,9 @@ import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import path from "node:path";
 
 export const MAX_PREVIOUS_FINDINGS = 15;
+// AC verdicts carried forward so re-reviews start from the previous judgement
+// (prevents the "same acceptance criterion, reinterpreted differently" loop).
+export const MAX_PREVIOUS_ACS = 24;
 
 export function findPreviousReview({ jobsDir, jobPrefix, currentJob }) {
   let best = null;
@@ -33,7 +36,22 @@ export function findPreviousReview({ jobsDir, jobPrefix, currentJob }) {
         line_start: Number.isInteger(f?.line_start) ? f.line_start : null,
         line_end: Number.isInteger(f?.line_end) ? f.line_end : null,
       }));
-    return { job: best.name, sha: report.reviewed_sha || null, findings };
+    const acceptanceCriteria = (Array.isArray(report.acceptance_criteria) ? report.acceptance_criteria : [])
+      .slice(0, MAX_PREVIOUS_ACS)
+      .map((a) => ({
+        ticket: String(a?.ticket ?? ""),
+        id: String(a?.id ?? ""),
+        status: String(a?.status ?? ""),
+        reason: String(a?.reason ?? ""),
+        short: String(a?.short ?? ""),
+      }))
+      .filter((a) => a.id);
+    return {
+      job: best.name,
+      sha: report.reviewed_sha || null,
+      findings,
+      acceptanceCriteria,
+    };
   } catch {
     return null;
   }
@@ -64,5 +82,47 @@ it is still present, report it again as a normal finding (verified as usual).
 Never re-raise an issue the current code no longer has.
 
 ${items.join("\n")}
+`;
+}
+
+// Verdict status -> display label for the AC-coverage baseline block.
+const AC_LABELS = {
+  met: "Met",
+  partial: "Partial",
+  unmet: "Unmet",
+  not_verifiable: "Not verified",
+};
+
+/**
+ * Render the previous review's acceptance-criteria verdicts as the baseline for
+ * a re-review (empty string when the previous review recorded none). The
+ * consensus agent must start from these and only change a verdict when the
+ * current input shows the code that satisfies that AC actually changed — this
+ * is what stops re-runs from re-interpreting the same AC differently.
+ */
+export function renderPreviousAcCoverage(prev) {
+  const acs = prev?.acceptanceCriteria;
+  if (!acs || !Array.isArray(acs) || !acs.length) return "";
+  const sha = prev.sha ? String(prev.sha).slice(0, 8) : "an older commit";
+  const rows = [];
+  for (const a of acs) {
+    const status = String(AC_LABELS[a.status?.toLowerCase()] || String(a.status || "?"));
+    const reason = a.reason ? ` — ${a.reason}` : "";
+    rows.push(`- ${a.ticket || "?"} ${a.id} | ${status}${reason}`);
+  }
+  return `## Previous AI review — AC coverage (${sha})
+
+The previous AI review judged this PR's acceptance criteria as follows (against
+the code available then). This is the **baseline** for THIS review:
+
+${rows.join("\n")}
+
+Keep every status below unless this review's input shows the code that
+satisfies that acceptance criterion actually changed — never re-judge an
+unchanged AC from scratch, and never re-raise an unchanged AC as a finding.
+ACs whose ids no longer exist in the current parsed list are obsolete: ignore
+them. Emit every AC verdict with its exact \`[ACn]\` id from the parsed list,
+set \`previous_status\` to the value below, and set \`changed\` only when you
+genuinely move off that baseline.
 `;
 }

@@ -120,6 +120,11 @@ function sanitizeAcceptanceCriteria(arr, errors) {
       errors.push(`acceptance_criteria[${i}].id missing`);
       return;
     }
+    // AC-continuity metadata carried by re-reviews: where the previous review
+    // stood, and whether this review explicitly changed that baseline.
+    const prev = typeof entry.previous_status === "string"
+      ? entry.previous_status.toLowerCase().replace(/[\s_-]+/g, "")
+      : "";
     clean.push({
       ticket: typeof entry.ticket === "string" ? entry.ticket : "",
       id,
@@ -127,6 +132,8 @@ function sanitizeAcceptanceCriteria(arr, errors) {
       reason: typeof entry.reason === "string" ? entry.reason : "",
       // Optional one-line summary of what the AC requires (for compact UIs).
       short: typeof entry.short === "string" ? entry.short.trim().slice(0, 160) : "",
+      previous_status: AC_STATUSES.includes(prev) ? prev : null,
+      changed: entry.changed === true || entry.changed === "true",
     });
   });
   arr.length = 0;

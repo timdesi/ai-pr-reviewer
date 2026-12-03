@@ -45,10 +45,10 @@ test("renderJiraContext renders a ticket block, AC bullets, and error entries", 
   assert.match(block, /\*\*Summary:\*\* CC autobacklog/);
   assert.match(block, /When the automatic backlog trigger fires/);
   assert.match(block, /### ACV2-642 — \*could not be fetched \(HTTP 404\)\*/);
-  // AC bullets + the stronger "unmet / not verifiable" instruction.
-  assert.match(block, /\*\*Acceptance criteria \(parsed\):\*\*/);
-  assert.match(block, /  - AC1: create the lot automatically/);
-  assert.match(block, /  - AC2: keep the lot in backlog/);
+  // AC bullets carry stable ids + the stronger "unmet / not verifiable" instruction.
+  assert.match(block, /\*\*Acceptance criteria \(parsed, stable ids\):\*\*/);
+  assert.match(block, /  - \[AC1\] AC1: create the lot automatically/);
+  assert.match(block, /  - \[AC2\] AC2: keep the lot in backlog/);
   assert.match(block, /do NOT call an AC/);
   assert.match(block, /end-to-end behavior/);
   assert.equal(renderJiraContext([]), "");

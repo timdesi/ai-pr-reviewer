@@ -302,14 +302,19 @@ export function renderJiraContext(tickets) {
     if (t.reporter) extras.push(`Reporter: ${t.reporter}`);
     if (t.labels && t.labels.length) extras.push(`Labels: ${t.labels.join(", ")}`);
     if (extras.length) lines.push(`- ${extras.join("  ")}`);
-    // Mechanical AC bullets (from heading-based extraction).
+    // Mechanical AC bullets (from heading-based extraction). Each bullet gets a
+    // stable positional id ([AC1], [AC2], …) so the reviewers/consensus can
+    // reference the same criterion across review re-runs: consensus copies the
+    // bracketed id verbatim into its acceptance_criteria verdicts, which lets a
+    // later review carry the previous verdicts forward instead of
+    // re-interpreting the same AC differently.
     const acs = acItems(t.acceptanceCriteria);
     if (acs.length) {
-      lines.push("- **Acceptance criteria (parsed):**");
-      for (const item of acs) {
-        lines.push(`  - ${item[0]}`);
+      lines.push("- **Acceptance criteria (parsed, stable ids):**");
+      acs.forEach((item, i) => {
+        lines.push(`  - [AC${i + 1}] ${item[0]}`);
         for (const sub of item.slice(1)) lines.push(`    - ${sub}`);
-      }
+      });
     }
     // Full raw description — the AI reads the real intent, not just what the
     // parser found. This makes the review resilient to headings the parser
@@ -396,8 +401,8 @@ function acShort(id, headBody, verdictShort) {
  * Overview tab (`status.jiraAc`). Pure + non-fatal: errors yield `[]`.
  *
  * Cards: `{ key, url, meta, summary, counts, items }` where `items` are
- * `{ id, status, headLine, subs, reason, short }` (id/status null when no
- * verdict).
+ * `{ id, status, headLine, subs, reason, short, previous_status, changed }`
+ * (id/status null when no verdict).
  */
 export function buildAcView(tickets, verdicts = []) {
   const list = (tickets || []).filter((t) => t && !t.error && (t.summary || t.acceptanceCriteria));
@@ -417,7 +422,7 @@ export function buildAcView(tickets, verdicts = []) {
     let matched = 0;
     const items = acItems(t.acceptanceCriteria).map((item) => {
       const v = verdictForAc(item, verdictsFor);
-      if (!v) return { id: null, status: null, reason: "", headLine: item[0] || "", subs: item.slice(1) };
+      if (!v) return { id: null, status: null, reason: "", headLine: item[0] || "", subs: item.slice(1), previous_status: null, changed: false };
       counts[v.status] = (counts[v.status] || 0) + 1;
       matched++;
       const head = item[0] || "";
@@ -429,6 +434,10 @@ export function buildAcView(tickets, verdicts = []) {
         headLine,
         short: acShort(v.id, headLine, v.short),
         subs: item.slice(1),
+        // AC-continuity metadata: where the previous review stood on this AC
+        // and whether this review explicitly changed it (set by consensus).
+        previous_status: v.previous_status || null,
+        changed: v.changed === true,
       };
     });
     cards.push({

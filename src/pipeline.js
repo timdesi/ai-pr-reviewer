@@ -19,7 +19,7 @@ import { renderFinalReport, renderComment } from "./report.js";
 import { loadModelPrices, defaultPriceCandidates, computeCost } from "./costs.js";
 import { loadJiraContext, buildAcView } from "./jira.js";
 import { groundFindings, changedPathSet } from "./grounding.js";
-import { findPreviousReview, renderPreviousReview } from "./previous.js";
+import { findPreviousReview, renderPreviousReview, renderPreviousAcCoverage } from "./previous.js";
 import { loadDiscussion, previousReviewCommentId } from "./discussion.js";
 import { loadScreenshotBlock } from "./prImages.js";
 import { isTranslationReview } from "./config.js";
@@ -503,6 +503,7 @@ export async function runReview({ ref, config, options = {} }) {
       projectContext,
       jiraBlock: jira.block, // Gives consensus the ACs so it can issue per-AC verdicts
       previousBlock: renderPreviousReview(previous),
+      previousAcsBlock: renderPreviousAcCoverage(previous), // Baseline AC verdicts (re-interpretation guard)
       discussionBlock,
       prImagesBlock,
     });
