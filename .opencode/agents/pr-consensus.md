@@ -195,13 +195,17 @@ review reuse your verdict instead of re-interpreting the AC from scratch.
 
 **Continuity with the previous review.** If the input has a
 `## Previous AI review — AC coverage` section, treat its statuses as the
-**baseline**: for every AC, keep the previous status **unless** the current
-diff demonstrably changes the code that satisfies that AC (as that section's
-rules describe). Never re-judge an unchanged AC from scratch, and never re-raise
-an unchanged AC as a finding. For each entry set `previous_status` to that
-baseline value (or `null` when there is none) and set `changed: true` only when
-you genuinely move off it on diff evidence — `changed` is how the report tells
-the author what actually changed since the last review.
+**baseline**: for every AC, keep the previous status **unless** this review's
+change addresses it. The `## Changed since previous review` section (when
+present) lists the only files that changed since then — an AC may move off its
+baseline **only** when the code that satisfies it lives in one of those files.
+If that section is marked "could not be computed", rely on the AC-coverage
+baseline and move a status solely on clear new evidence in this diff. Never
+re-judge an unchanged AC from scratch, and never re-raise an unchanged AC as a
+finding. For each entry set `previous_status` to that baseline value (or `null`
+when there is none) and set `changed: true` only when you genuinely move off it
+on diff evidence — `changed` is how the report tells the author what actually
+changed since the last review.
 
 Judge each AC **against this diff** unless continuity says otherwise. Exactly
 these statuses:

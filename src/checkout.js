@@ -640,6 +640,35 @@ export async function maintainCheckout(config) {
 }
 
 /**
+ * List the files that changed between two commits (the file-level delta for a
+ * re-review). This is what tells the consensus agent which acceptance-criteria
+ * verdicts could legitimately change since the previous review.
+ *
+ * Best-effort and non-fatal: when either sha is absent from the object store
+ * (a shallow fetch / pruned pack — the previous review's commit frequently is
+ * not cached) or git fails, it returns `null` so the caller degrades to the
+ * AC-coverage baseline only. A real empty delta (identical trees) is `[]`,
+ * never `null`, so callers can distinguish "nothing changed" from "unknown".
+ *
+ * Diffing two explicit commits reads only the object store — no index/worktree
+ * state is consulted, so it is safe to run outside the per-repo checkout lock.
+ */
+export async function changedFilesSince({ gitDir, fromSha, toSha }) {
+  if (!gitDir || !fromSha || !toSha) return null;
+  if (fromSha === toSha) return [];
+  try {
+    const r = await git(["-C", gitDir, "diff", "--name-only", fromSha, toSha, "--"], { timeoutMs: 60000 });
+    if (r.error || r.status !== 0) return null; // unknown commit / git failure → delta unknown
+    return String(r.stdout)
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Prepare a checkout of `reviewedSha` for one review. Best-effort: returns
  * `{ ok: false, reason }` on any failure instead of throwing.
  */

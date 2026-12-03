@@ -94,6 +94,38 @@ const AC_LABELS = {
 };
 
 /**
+ * Render the changed-files delta since the previous review into the consensus
+ * input. `files` is the file list from `changedFilesSince` — an array, or
+ * `null` when the delta could not be computed. The block tells consensus which
+ * acceptance-criteria verdicts could legitimately move off the previous review's
+ * baseline; a `null` delta degrades to "rely on the AC-coverage baseline only".
+ */
+export function renderPreviousDelta(prev, files) {
+  if (!prev) return "";
+  const sha = prev?.sha ? String(prev.sha).slice(0, 8) : "";
+  const head = `## Changed since previous review${sha ? ` (${sha})` : ""}`;
+  if (!Array.isArray(files)) {
+    return `${head} — *could not be computed (previous commit not available). Treat every acceptance-criterion verdict as unchanged: rely on the AC-coverage baseline only and change a status solely on clear new evidence in this diff.*\n`;
+  }
+  if (files.length === 0) {
+    return `${head}
+
+No files changed since the previous review — this is a re-confirmation of the
+earlier result. Keep every previous AC status and do not re-raise previous
+findings; report only genuinely new evidence.
+`;
+  }
+  return `${head}
+
+${files.map((f) => `- \`${f}\``).join("\n")}
+
+These are the only files that changed since the previous review. An acceptance
+criterion's status may move off its baseline **only** when the code that
+satisfies it lives in one of these files; otherwise keep the previous status.
+`;
+}
+
+/**
  * Render the previous review's acceptance-criteria verdicts as the baseline for
  * a re-review (empty string when the previous review recorded none). The
  * consensus agent must start from these and only change a verdict when the

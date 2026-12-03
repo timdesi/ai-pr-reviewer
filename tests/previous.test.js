@@ -4,7 +4,7 @@ import { writeFileSync, mkdirSync, mkdtempSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { findPreviousReview, alreadyReviewedAt, renderPreviousAcCoverage } from "../src/previous.js";
+import { findPreviousReview, alreadyReviewedAt, renderPreviousAcCoverage, renderPreviousDelta } from "../src/previous.js";
 
 function makeJob(jobsDir, name, sha) {
   const dir = path.join(jobsDir, name);
@@ -110,4 +110,24 @@ test("renderPreviousAcCoverage renders the AC baseline and stays empty without v
   assert.equal(renderPreviousAcCoverage(null), "");
   assert.equal(renderPreviousAcCoverage({}), "");
   assert.equal(renderPreviousAcCoverage({ acceptanceCriteria: [] }), "");
+});
+
+test("renderPreviousDelta renders the changed-files gate and handles unknown/empty", () => {
+  const prev = { sha: "b2222222" };
+  const withFiles = renderPreviousDelta(prev, ["src/a.js", "src/b.js"]);
+  assert.match(withFiles, /## Changed since previous review \(b2222222\)/);
+  assert.match(withFiles, /- `src\/a\.js`/);
+  assert.match(withFiles, /- `src\/b\.js`/);
+  assert.match(withFiles, /only files that changed/);
+  // Unknown delta (previous commit not in cache) degrades to the baseline.
+  const unknown = renderPreviousDelta(prev, null);
+  assert.match(unknown, /could not be computed/);
+  assert.match(unknown, /AC-coverage baseline/);
+  // Empty delta = re-confirmation, never a re-judgement.
+  const none = renderPreviousDelta(prev, []);
+  assert.match(none, /No files changed since the previous review/);
+  assert.match(none, /re-confirmation/);
+  // No previous review -> empty block.
+  assert.equal(renderPreviousDelta(null, ["x"]), "");
+  assert.equal(renderPreviousDelta(undefined, null), "");
 });
