@@ -10,7 +10,47 @@ below the `v0.2.x` entries.
 
 ---
 
-## Unreleased
+## v0.6.0 — 2026-12-03 — Reviewer D no longer flags pre-existing translations; AC verdicts stop flip-flopping
+
+### Translation reviews stop flagging pre-existing translations on unchanged lines (#31/#32)
+
+- Reviewer D (the translation/content reviewer that joins on translation PRs) now
+  **classifies the PR first**: *key-adding / developer PR* (most changed locale
+  lines are new keys whose values are English placeholders) vs *translation pass*
+  (most changed values are already translated text), defaulting to key-adding
+  when ambiguous. On a key-adding PR, semantic-fidelity, terminology and
+  sibling-locale findings are restricted to the added lines — English
+  placeholders in every locale are the expected placeholder there and are no
+  longer flagged.
+- Before emitting any finding, Reviewer D runs a **pre-publication anchor check**:
+  `line_start` must point to an added (`+`) line in the diff. Removed lines,
+  `CONTEXT` lines inside a hunk, and lines learned from the checkout are never
+  valid anchors, even when the quoted text is genuinely wrong. Source- and
+  sibling-locale comparison goes in `description`; `evidence` stays on the
+  changed line.
+- **CRITICAL/HIGH language findings now require the PR's changed line to
+  introduce the error** — severe pre-existing errors on untouched lines are out
+  of scope. Findings anchored outside the added lines are kept only in the
+  internal report and **suppressed from the public comment** (marked "line not
+  added in diff — suppressed from public comment"), so a translation pass can't
+  be flooded with pre-existing issues.
+
+### Acceptance-criterion verdicts stop flip-flopping between reviews (#33/#34)
+
+- A re-review could previously **re-interpret the same acceptance criterion
+  differently**, changing a verdict even though the code hadn't changed. Each AC
+  now gets a **stable positional id (`[AC1]`, `[AC2]`, …)** in the Jira context,
+  so reviewers and consensus reference the same criterion across re-runs.
+- The previous review's AC verdicts are carried forward as a **baseline**
+  (`## Previous AI review — AC coverage`); consensus starts from it and may move
+  a verdict **only** when the code that satisfies that AC sits in the
+  changed-files delta since the last review (`## Changed since previous
+  review`). No files changed → the earlier result is re-confirmed, and earlier
+  findings are not re-raised.
+- The **public comment now renders only the AC delta**, not the full per-AC
+  table: a re-review that changed nothing shows a one-line "unchanged since
+  previous review" instead of an identical table that reads as new findings.
+  Each verdict carries `previous_status` and `changed`.
 
 ### API clients can no longer wedge a review in a "running" stage forever
 
