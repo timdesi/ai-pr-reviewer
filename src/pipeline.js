@@ -562,6 +562,7 @@ export async function runReview({ ref, config, options = {} }) {
       pullRequest,
       baseUrl: reportBaseUrl({ config, ref, pullRequest }),
       jiraTickets: jira.tickets, // Linked-ticket context (ACs) for the report/comment appendix
+      prevSha: previous?.sha || null, // For the comment's "changed since last review" framing
       degraded,
       policy: {
         minSeverity: config.review.commentMinSeverity,

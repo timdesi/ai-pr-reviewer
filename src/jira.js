@@ -486,6 +486,92 @@ export function renderJiraAppendix(tickets, verdicts = []) {
   return lines.join("\n") + "\n";
 }
 
+// Stable display order for the "unchanged since last review" count line.
+const AC_COUNT_ORDER = [
+  ["met", "Met"],
+  ["partial", "Partial"],
+  ["unmet", "Unmet"],
+  ["not_verifiable", "not verified"],
+];
+
+/**
+ * Public-comment variant of the Jira coverage appendix. Instead of re-posting
+ * the whole per-AC table — which makes an unchanged re-review look like new
+ * findings — show only what moved since the previous review.
+ *
+ * - No baseline (first review, or a report whose verdicts carry no
+ *   `previous_status`): returns "" so the caller renders the full table.
+ * - Nothing changed: one line under the heading (no table).
+ * - Some changed: per-ticket tables with `Previous → Current` + reason, plus a
+ *   one-liner counting the untouched criteria.
+ *
+ * Drives entirely off the verdicts' own `previous_status`/`changed` (set by
+ * consensus against the carried-forward baseline), so no extra job state is
+ * needed to answer "what is new in this review?".
+ */
+export function renderJiraDeltaAppendix(tickets, verdicts = [], prevSha = null) {
+  const cards = buildAcView(tickets, verdicts);
+  if (!cards.length) return "";
+  const flat = Array.isArray(verdicts) ? verdicts : [];
+  if (!flat.some((v) => v && v.previous_status != null)) return ""; // no baseline → full table
+
+  const sha = prevSha ? String(prevSha).slice(0, 8) : "the last review";
+  const head = `### Jira coverage — changes since ${sha}`;
+
+  let changed = 0;
+  let untouched = 0;
+  const counts = {};
+  const changedByTicket = new Map(); // ticket key -> [items]
+  for (const card of cards) {
+    for (const it of card.items) {
+      if (!it.id || !it.status) continue;
+      counts[it.status] = (counts[it.status] || 0) + 1;
+      const moved = it.previous_status != null && (it.changed === true || it.status !== it.previous_status);
+      if (moved || it.previous_status == null) {
+        changed++;
+        const list = changedByTicket.get(card.key) || [];
+        list.push(it);
+        changedByTicket.set(card.key, list);
+      } else {
+        untouched++;
+      }
+    }
+  }
+
+  if (changed === 0) {
+    const countLabel = AC_COUNT_ORDER.map(([s, label]) => (counts[s] ? `${counts[s]} ${label}` : ""))
+      .filter(Boolean)
+      .join(" · ");
+    const suffix = countLabel ? ` — ${countLabel}` : "";
+    return `${head}\n\nNo acceptance criterion changed since ${sha}${suffix}. The verdicts and reasons from the previous review stand for this repo's scope.\n`;
+  }
+
+  const lines = [head, ""];
+  for (const card of cards) {
+    const items = changedByTicket.get(card.key) || [];
+    if (!items.length) continue;
+    const title = `${card.key}${card.summary ? ` — ${card.summary}` : ""}`;
+    lines.push(card.url ? `**[${title}](${card.url})**` : `**${title}**`);
+    lines.push("", "| Acceptance criterion | Status | Since last review | Notes |", "|---|---|---|---|");
+    for (const it of items) {
+      const label = String(it.short || it.headLine || "").trim();
+      const criterion = it.id ? (label ? `${it.id} — ${cellText(label)}` : `${it.id}`) : cellText(label);
+      const current = acStatusLabel(it.status);
+      const since = it.previous_status != null
+        ? `Changed: ${acStatusLabel(it.previous_status)} → ${current}`
+        : `New`;
+      lines.push(`| ${criterion} | ${current} | ${since} | ${cellText(it.reason)} |`);
+    }
+    lines.push("");
+  }
+  if (untouched > 0) {
+    lines.push(`_${untouched} other acceptance ${untouched === 1 ? "criterion" : "criteria"} unchanged since ${sha}._`);
+    lines.push("");
+  }
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n") + "\n";
+}
+
 /**
  * One-shot used by the pipeline: extract ticket keys from the PR and return the
  * rendered markdown block plus the structured tickets.
