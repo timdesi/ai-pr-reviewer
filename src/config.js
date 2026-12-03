@@ -377,6 +377,9 @@ export function loadConfig({ envFile } = {}) {
       diskMinFreeBytes: int("DISK_MIN_FREE_BYTES", 128 * 1024 * 1024),
     },
     server: {
+      // Bind + port for the dashboard and webhook entry points. 127.0.0.1 is
+      // the safe local-dev default; deployments that serve the UI to other
+      // machines set HOST to 0.0.0.0 explicitly.
       host: str("HOST", "127.0.0.1"),
       port: int("PORT", 8123),
     },
