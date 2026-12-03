@@ -519,8 +519,8 @@ export async function runReview({ ref, config, options = {} }) {
       checkoutDir: checkout.ok ? checkout.dir : null,
     });
     status.grounding = grounding;
-    if (grounding.notFound || grounding.offDiff) {
-      log.warn(`Grounding: ${grounding.notFound} finding(s) with unmatched evidence, ${grounding.offDiff} outside the PR's files`);
+    if (grounding.notFound || grounding.offDiff || grounding.offDiffLine) {
+      log.warn(`Grounding: ${grounding.notFound} finding(s) with unmatched evidence, ${grounding.offDiff} outside the PR's files, ${grounding.offDiffLine} anchored outside the diff`);
     }
     writeFileSync(path.join(jobDir, "consensus.json"), JSON.stringify(consensus.report, null, 2));
     if (degraded.length) {

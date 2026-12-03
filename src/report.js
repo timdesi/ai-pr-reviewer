@@ -37,6 +37,16 @@ export function splitLanguage(findings) {
   return { code, language };
 }
 
+/**
+ * Language findings anchored outside the PR's added lines stay in the internal
+ * report only: they cannot block merge or appear in the public comment.
+ * An absent/inconclusive line flag never suppresses a finding.
+ */
+export function isCommentSuppressed(finding) {
+  const cat = String(finding?.category || "").toLowerCase();
+  return LANGUAGE_CATEGORIES.has(cat) && finding?.grounding?.line_in_diff === false;
+}
+
 /** Split findings into the ones shown in full and the compact "Minor" list. */
 export function partitionFindings(findings, policy = OPEN_POLICY) {
   const maxRank = SEVERITY_RANK[String(policy?.minSeverity ?? "LOW").toUpperCase()] ?? SEVERITY_RANK.LOW;
@@ -199,6 +209,7 @@ function groundingNote(f) {
   const flags = [];
   if (g.evidence === "not_found") flags.push("evidence not found in diff/checkout");
   if (g.file_in_diff === false) flags.push("file not in PR");
+  if (g.line_in_diff === false) flags.push("line not added in diff — suppressed from public comment");
   return flags.length ? ` · ⚠ ${flags.join(", ")}` : "";
 }
 
@@ -252,14 +263,14 @@ function pushFindings(lines, findings, { internal = false, hasMinor = false, has
 // Reviewer D's language/content findings: rendered in full, always visible
 // (not gated), advisory below HIGH. Anchor text says so explicitly so
 // translators know style feedback won't block their merge.
-function pushLanguage(lines, findings) {
+function pushLanguage(lines, findings, internal = false) {
   const sorted = bySeverity(findings);
   if (!sorted.length) return;
   lines.push(`### Language & content (${sorted.length})`);
   lines.push("");
   lines.push("_Translation & content feedback. Only **HIGH/CRITICAL** (meaning changed or harmful, or a broken placeholder) blocks merge; MEDIUM/LOW are advisory._");
   lines.push("");
-  for (const [idx, f] of sorted.entries()) pushFinding(lines, idx, f, false);
+  for (const [idx, f] of sorted.entries()) pushFinding(lines, idx, f, internal);
   lines.push("");
 }
 
@@ -315,12 +326,13 @@ function pushBody(lines, { report, ref, baseUrl, internal, jiraTickets, policy }
   // HIGH/CRITICAL language findings influence the verdict. The internal report
   // shows every code finding in full; only the comment is gated.
   const { code, language } = splitLanguage(report?.findings ?? []);
+  const publicLanguage = internal ? language : language.filter((f) => !isCommentSuppressed(f));
   const { main, minor } = internal
     ? { main: code, minor: [] }
     : partitionFindings(code, policy);
   const verdictFindings = [
     ...main,
-    ...language.filter((f) => (SEVERITY_RANK[f?.severity] ?? SEVERITY_RANK.LOW) <= VERDICT_RANK_MAX),
+    ...publicLanguage.filter((f) => (SEVERITY_RANK[f?.severity] ?? SEVERITY_RANK.LOW) <= VERDICT_RANK_MAX),
   ];
   pushHeader(lines, {
     report,
@@ -328,13 +340,13 @@ function pushBody(lines, { report, ref, baseUrl, internal, jiraTickets, policy }
     baseUrl,
     findings: verdictFindings,
     minorCount: minor.length,
-    languageCount: language.length,
+    languageCount: publicLanguage.length,
   });
   pushSummary(lines, report);
   pushStrengths(lines, report?.strengths);
   pushResolved(lines, report?.resolved_previous);
-  pushFindings(lines, main, { internal, hasMinor: minor.length > 0, hasLanguage: language.length > 0 });
-  pushLanguage(lines, language);
+  pushFindings(lines, main, { internal, hasMinor: minor.length > 0, hasLanguage: publicLanguage.length > 0 });
+  pushLanguage(lines, publicLanguage, internal);
   pushMinor(lines, minor);
   if (internal) {
     pushNotes(lines, report?.notes);
