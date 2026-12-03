@@ -175,6 +175,49 @@ test("consensus acceptance_criteria verdicts render in the comment and report AC
   }
 });
 
+test("public comment shows only the AC delta since the previous review, internal keeps the full table", () => {
+  const jiraTickets = [
+    {
+      key: "ACME-42896",
+      summary: "Revision Level config",
+      acceptanceCriteria: "AC1: add the toggle\n\nAC2: wire the API",
+    },
+  ];
+  const withBaseline = {
+    ...report,
+    acceptance_criteria: [
+      { ticket: "ACME-42896", id: "AC1", status: "met", previous_status: "partial", changed: true, reason: "toggle added and read" },
+      { ticket: "ACME-42896", id: "AC2", status: "unmet", previous_status: "unmet", changed: false, reason: "still missing" },
+    ],
+  };
+  const prevSha = "abc123def456";
+  const comment = renderComment({ report: withBaseline, ref, baseUrl, jiraTickets, prevSha });
+  assert.match(comment, /### Jira coverage — changes since abc123de/);
+  assert.match(comment, /\| AC1 — add the toggle \| Met \| Changed: Partial → Met \| toggle added and read \|/);
+  assert.doesNotMatch(comment, /\| AC2/, "unchanged AC2 is not re-posted as a row");
+  assert.match(comment, /1 other acceptance criterion unchanged since abc123de/);
+  // The internal report keeps the full per-AC table, no delta framing.
+  const internal = renderFinalReport({ report: withBaseline, ref, baseUrl, jiraTickets, prevSha });
+  assert.match(internal, /### Jira coverage/);
+  assert.match(internal, /\| AC1 — add the toggle \| Met \| toggle added and read \|/);
+  assert.match(internal, /\| AC2 — wire the API \| Unmet \| still missing \|/);
+  assert.doesNotMatch(internal, /changes since/);
+});
+
+test("public comment collapses AC coverage to one line when nothing changed since the previous review", () => {
+  const jiraTickets = [{ key: "ACME-1", summary: "s", acceptanceCriteria: "AC1: a" }];
+  const withBaseline = {
+    ...report,
+    acceptance_criteria: [
+      { ticket: "ACME-1", id: "AC1", status: "met", previous_status: "met", changed: false, reason: "r" },
+    ],
+  };
+  const comment = renderComment({ report: withBaseline, ref, baseUrl, jiraTickets, prevSha: "b2222222" });
+  assert.match(comment, /### Jira coverage — changes since b2222222/);
+  assert.match(comment, /No acceptance criterion changed since b2222222 — 1 Met/);
+  assert.doesNotMatch(comment.slice(comment.indexOf("### Jira coverage")), /\| AC\d/);
+});
+
 test("no Jira coverage appendix when there are no usable tickets", () => {
   const md = renderComment({ report, ref, baseUrl, jiraTickets: [] });
   assert.doesNotMatch(md, /Jira coverage/);
@@ -276,9 +319,28 @@ test("validateConsensusReport accepts/sanitizes acceptance_criteria and repairs 
   assert.equal(bad.ok, false);
   assert.match(bad.errors.join(" "), /acceptance_criteria\[2\]\.id missing/);
   assert.deepEqual(bad.report.acceptance_criteria, [
-    { ticket: "ACME-1", id: "AC1", status: "unmet", reason: "r", short: "x".repeat(160) },
-    { ticket: "ACME-1", id: "AC2", status: "not_verifiable", reason: "", short: "" },
+    { ticket: "ACME-1", id: "AC1", status: "unmet", reason: "r", short: "x".repeat(160), previous_status: null, changed: false },
+    { ticket: "ACME-1", id: "AC2", status: "not_verifiable", reason: "", short: "", previous_status: null, changed: false },
   ]);
+
+  // AC-continuity fields survive sanitization (baseline + explicit change flag).
+  const continuity = validateConsensusReport({
+    ...report,
+    acceptance_criteria: [
+      { ticket: "ACME-1", id: "AC1", status: "met", previous_status: "partial", changed: true },
+      { ticket: "ACME-1", id: "AC2", status: "partial", previous_status: "partial", changed: "false" },
+      { ticket: "ACME-1", id: "AC3", status: "unmet", previous_status: "bogus", changed: 1 },
+    ],
+  });
+  assert.equal(continuity.ok, true);
+  assert.deepEqual(
+    continuity.report.acceptance_criteria.map((e) => ({ id: e.id, previous_status: e.previous_status, changed: e.changed })),
+    [
+      { id: "AC1", previous_status: "partial", changed: true },
+      { id: "AC2", previous_status: "partial", changed: false }, // "false" string stays false
+      { id: "AC3", previous_status: null, changed: false }, // junk previous_status -> null; `1` -> false
+    ],
+  );
 
   // Non-array is a hard error.
   const nonArray = validateConsensusReport({ ...report, acceptance_criteria: "nope" });

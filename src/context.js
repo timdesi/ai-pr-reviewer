@@ -228,7 +228,7 @@ unsure about; the complete change set is already provided above.
 `;
 }
 
-export function buildConsensusContext({ ref, pullRequest, changes, diff, reports, maxDiffBytes, projectContext = "", jiraBlock = "", previousBlock = "", discussionBlock = "", prImagesBlock = "" }) {
+export function buildConsensusContext({ ref, pullRequest, changes, diff, reports, maxDiffBytes, projectContext = "", jiraBlock = "", previousBlock = "", previousAcsBlock = "", previousDeltaBlock = "", discussionBlock = "", prImagesBlock = "" }) {
   const { shown, note } = prepareDiff(diff, maxDiffBytes);
   const from = pullRequest.fromRef || {};
   const to = pullRequest.toRef || {};
@@ -263,7 +263,7 @@ ${projectContextBlock(projectContext)}
 ## Changed files (${changes.length})
 ${changedFilesBlock(changes)}
 
-${jiraSection}${discussionBlockSection(discussionBlock)}${prImagesBlockSection(prImagesBlock)}${previousBlock ? `${previousBlock.trim()}\n\n` : ""}## Independent reviewer reports
+${jiraSection}${discussionBlockSection(discussionBlock)}${prImagesBlockSection(prImagesBlock)}${previousBlock ? `${previousBlock.trim()}\n\n` : ""}${previousAcsBlock ? `${previousAcsBlock.trim()}\n\n` : ""}${previousDeltaBlock ? `${previousDeltaBlock.trim()}\n\n` : ""}## Independent reviewer reports
 
 ${reportsBlock}
 

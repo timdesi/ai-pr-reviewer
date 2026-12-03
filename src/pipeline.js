@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { createReviewClient, botUsernamesOf, prCommentUrl, reportBaseUrl } from "./clients.js";
 import { buildReviewerContext, buildConsensusContext, loadProjectContext } from "./context.js";
-import { prepareCheckout, cleanupCheckout, maintainCheckout } from "./checkout.js";
+import { prepareCheckout, cleanupCheckout, maintainCheckout, changedFilesSince } from "./checkout.js";
 import { runAgent } from "./opencode.js";
 import { extractTrailingJson } from "./extractJson.js";
 import { validateReviewerReport, validateConsensusReport, repairReportKeys } from "./validate.js";
@@ -19,7 +19,7 @@ import { renderFinalReport, renderComment } from "./report.js";
 import { loadModelPrices, defaultPriceCandidates, computeCost } from "./costs.js";
 import { loadJiraContext, buildAcView } from "./jira.js";
 import { groundFindings, changedPathSet } from "./grounding.js";
-import { findPreviousReview, renderPreviousReview } from "./previous.js";
+import { findPreviousReview, renderPreviousReview, renderPreviousAcCoverage, renderPreviousDelta } from "./previous.js";
 import { loadDiscussion, previousReviewCommentId } from "./discussion.js";
 import { loadScreenshotBlock } from "./prImages.js";
 import { isTranslationReview } from "./config.js";
@@ -485,6 +485,22 @@ export async function runReview({ ref, config, options = {} }) {
       status.previousReview = { job: previous.job, sha: previous.sha, findings: previous.findings.length };
       log.info(`Previous review ${previous.job}: ${previous.findings.length} finding(s) handed to consensus`);
     }
+    // 5b. File-level delta since the previous review — tells consensus which
+    // AC verdicts could legitimately move off the previous baseline
+    // (AC-continuity guard). Best-effort + non-fatal: an unknown delta
+    // (previous commit not in the checkout cache) degrades to continuity-only.
+    let previousDelta = null; // null = unknown; [] = no files changed; else paths
+    if (previous?.sha && reviewedSha !== previous.sha) {
+      previousDelta = checkout.ok
+        ? await changedFilesSince({ gitDir: checkout.dir, fromSha: previous.sha, toSha: reviewedSha })
+        : null;
+      if (previousDelta == null) {
+        log.warn(`no file delta vs previous review ${previous.sha.slice(0, 8)} (commit not in checkout cache) — AC-coverage baseline only`);
+      } else {
+        log.info(`Delta vs previous review (${previous.sha.slice(0, 8)}): ${previousDelta.length} file(s) changed`);
+      }
+      status.previousReview = { ...(status.previousReview || {}), deltaFiles: previousDelta == null ? null : previousDelta.length };
+    }
     const consensusInput = buildConsensusContext({
       ref,
       pullRequest,
@@ -503,6 +519,8 @@ export async function runReview({ ref, config, options = {} }) {
       projectContext,
       jiraBlock: jira.block, // Gives consensus the ACs so it can issue per-AC verdicts
       previousBlock: renderPreviousReview(previous),
+      previousAcsBlock: renderPreviousAcCoverage(previous), // Baseline AC verdicts (re-interpretation guard)
+      previousDeltaBlock: renderPreviousDelta(previous, previousDelta), // Changed-files gate for AC moves
       discussionBlock,
       prImagesBlock,
     });
@@ -544,6 +562,7 @@ export async function runReview({ ref, config, options = {} }) {
       pullRequest,
       baseUrl: reportBaseUrl({ config, ref, pullRequest }),
       jiraTickets: jira.tickets, // Linked-ticket context (ACs) for the report/comment appendix
+      prevSha: previous?.sha || null, // For the comment's "changed since last review" framing
       degraded,
       policy: {
         minSeverity: config.review.commentMinSeverity,

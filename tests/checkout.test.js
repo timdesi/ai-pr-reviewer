@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { scmUrl, prepareCheckout, cleanupCheckout, maintainBare, evictWorkspace, packCount } from "../src/checkout.js";
+import { scmUrl, prepareCheckout, cleanupCheckout, maintainBare, evictWorkspace, packCount, changedFilesSince } from "../src/checkout.js";
 
 const ref = { projectKey: "ACME", repoSlug: "acme-app", prId: 1 };
 
@@ -63,6 +63,32 @@ test("scmUrl builds the Bitbucket DC git URL (lowercased)", () => {
     scmUrl({ baseUrl: "https://bitbucket.example.com", projectKey: "ACME", repoSlug: "acme-app" }),
     "https://bitbucket.example.com/scm/acme/acme-app.git",
   );
+});
+
+test("changedFilesSince lists the files that changed between two commits (re-review delta)", async () => {
+  const src = tempDir();
+  git(src, ["init", "-b", "main"]);
+  writeFileSync(path.join(src, "a.txt"), "v1");
+  git(src, ["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+  git(src, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "c1"]);
+  const sha1 = git(src, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(src, "a.txt"), "v2");
+  writeFileSync(path.join(src, "b.txt"), "new");
+  git(src, ["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+  git(src, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "c2"]);
+  const sha2 = git(src, ["rev-parse", "HEAD"]);
+
+  // a.txt modified + b.txt added between the two reviewed commits.
+  assert.deepEqual([...(await changedFilesSince({ gitDir: src, fromSha: sha1, toSha: sha2 }))].sort(), ["a.txt", "b.txt"]);
+  // Identical trees -> [] (a real "nothing changed"), never null.
+  assert.deepEqual(await changedFilesSince({ gitDir: src, fromSha: sha1, toSha: sha1 }), []);
+  // Unknown commit (e.g. previous sha not in the shallow cache) -> null, so the
+  // pipeline degrades to the AC-coverage baseline instead of claiming "no change".
+  assert.equal(await changedFilesSince({ gitDir: src, fromSha: sha1, toSha: "0".repeat(40) }), null);
+  // Missing args -> null.
+  assert.equal(await changedFilesSince({ gitDir: src, fromSha: sha1 }), null);
+  assert.equal(await changedFilesSince({}), null);
+  rmSync(src, { recursive: true, force: true });
 });
 
 test("prepareCheckout is a no-op when disabled", async () => {

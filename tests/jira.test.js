@@ -7,6 +7,7 @@ import {
   extractTicketKeys,
   renderJiraContext,
   renderJiraAppendix,
+  renderJiraDeltaAppendix,
   fetchJiraTickets,
   loadJiraContext,
 } from "../src/jira.js";
@@ -45,10 +46,10 @@ test("renderJiraContext renders a ticket block, AC bullets, and error entries", 
   assert.match(block, /\*\*Summary:\*\* CC autobacklog/);
   assert.match(block, /When the automatic backlog trigger fires/);
   assert.match(block, /### ACV2-642 — \*could not be fetched \(HTTP 404\)\*/);
-  // AC bullets + the stronger "unmet / not verifiable" instruction.
-  assert.match(block, /\*\*Acceptance criteria \(parsed\):\*\*/);
-  assert.match(block, /  - AC1: create the lot automatically/);
-  assert.match(block, /  - AC2: keep the lot in backlog/);
+  // AC bullets carry stable ids + the stronger "unmet / not verifiable" instruction.
+  assert.match(block, /\*\*Acceptance criteria \(parsed, stable ids\):\*\*/);
+  assert.match(block, /  - \[AC1\] AC1: create the lot automatically/);
+  assert.match(block, /  - \[AC2\] AC2: keep the lot in backlog/);
   assert.match(block, /do NOT call an AC/);
   assert.match(block, /end-to-end behavior/);
   assert.equal(renderJiraContext([]), "");
@@ -536,6 +537,45 @@ test("buildAcView returns a structured, render-ready view consumed by renderJira
   const same = renderJiraAppendix([ticket], verdicts);
   assert.match(same, /\| AC0 — toggle ordering and R3 header \| Not verified \| UI mock-up is in another repo \|/);
   assert.match(same, /\| AC1 — add the toggle \| Partial \| property added but nothing reads it \|/);
+});
+
+test("renderJiraDeltaAppendix shows only ACs that moved since the previous review", () => {
+  const ticket = {
+    key: "ACME-42896",
+    summary: "Revision Level config",
+    acceptanceCriteria: "AC1: add the toggle\n\nAC2: wire the API\n\nAC3: default OFF",
+  };
+  const verdicts = [
+    { ticket: "ACME-42896", id: "AC1", status: "met", previous_status: "partial", changed: true, reason: "toggle added and read", short: "add the toggle" },
+    { ticket: "ACME-42896", id: "AC2", status: "unmet", previous_status: "unmet", changed: false, reason: "still missing", short: "wire the API" },
+    { ticket: "ACME-42896", id: "AC3", status: "met", previous_status: null, reason: "newly visible in this diff", short: "default OFF" },
+  ];
+  const out = renderJiraDeltaAppendix([ticket], verdicts, "abc123def456");
+  assert.match(out, /### Jira coverage — changes since abc123de/);
+  assert.match(out, /\| AC1 — add the toggle \| Met \| Changed: Partial → Met \| toggle added and read \|/);
+  assert.match(out, /\| AC3 — default OFF \| Met \| New \| newly visible in this diff \|/);
+  assert.doesNotMatch(out, /\| AC2/, "unchanged AC2 is not re-posted as a row");
+  assert.match(out, /1 other acceptance criterion unchanged since abc123de/);
+  // No baseline (first review / legacy report) -> empty, caller falls back to
+  // the full table; and no tickets / no verdicts -> empty.
+  assert.equal(
+    renderJiraDeltaAppendix([ticket], [{ ticket: "ACME-42896", id: "AC1", status: "met", reason: "r" }]),
+    "",
+  );
+  assert.equal(renderJiraDeltaAppendix([], [...verdicts]), "");
+  assert.equal(renderJiraDeltaAppendix([ticket], []), "");
+});
+
+test("renderJiraDeltaAppendix collapses to one line when nothing changed", () => {
+  const ticket = { key: "ACME-1", summary: "s", acceptanceCriteria: "AC1: a\n\nAC2: b" };
+  const verdicts = [
+    { ticket: "ACME-1", id: "AC1", status: "partial", previous_status: "partial", changed: false, reason: "r1" },
+    { ticket: "ACME-1", id: "AC2", status: "met", previous_status: "met", changed: false, reason: "r2" },
+  ];
+  const out = renderJiraDeltaAppendix([ticket], verdicts, "b2222222");
+  assert.match(out, /### Jira coverage — changes since b2222222/);
+  assert.match(out, /No acceptance criterion changed since b2222222 — 1 Met · 1 Partial/);
+  assert.doesNotMatch(out, /\| AC/);
 });
 
 test("AC parsing drops Jira image macros; with verdicts only judged ACs are rows", () => {

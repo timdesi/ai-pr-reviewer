@@ -22,6 +22,62 @@ function tempDir() {
   return mkdtempSync(path.join(tmpdir(), "ctx-test-"));
 }
 
+test("buildConsensusContext includes the previous AC-coverage baseline when provided", () => {
+  const out = buildConsensusContext({
+    ref,
+    pullRequest,
+    changes,
+    diff,
+    reports: [{ agent: "a", model: "m", text: "[]" }],
+    maxDiffBytes: 1e6,
+    previousAcsBlock: "## Previous AI review — AC coverage (abc123)\n\n- ACME-1 AC1 | Met — looks good",
+  });
+  assert.match(out, /## Previous AI review — AC coverage \(abc123\)/);
+  assert.match(out, /ACME-1 AC1 \| Met — looks good/);
+  // The baseline sits with the other previous-review context, before the reports.
+  assert.ok(out.indexOf("## Previous AI review — AC coverage") < out.indexOf("## Independent reviewer reports"));
+});
+
+test("buildConsensusContext omits the previous AC block when none was provided", () => {
+  const out = buildConsensusContext({
+    ref,
+    pullRequest,
+    changes,
+    diff,
+    reports: [{ agent: "a", model: "m", text: "[]" }],
+    maxDiffBytes: 1e6,
+  });
+  assert.ok(!out.includes("Previous AI review — AC coverage"));
+  assert.ok(!out.includes("baseline"));
+});
+
+test("buildConsensusContext includes the changed-files delta when provided", () => {
+  const out = buildConsensusContext({
+    ref,
+    pullRequest,
+    changes,
+    diff,
+    reports: [{ agent: "a", model: "m", text: "[]" }],
+    maxDiffBytes: 1e6,
+    previousDeltaBlock: "## Changed since previous review (abc123)\n\n- `src/a.js`",
+  });
+  assert.match(out, /## Changed since previous review \(abc123\)/);
+  assert.match(out, /`src\/a\.js`/);
+  assert.ok(out.indexOf("## Changed since previous review") < out.indexOf("## Independent reviewer reports"));
+});
+
+test("buildConsensusContext omits the changed-files delta when none was provided", () => {
+  const out = buildConsensusContext({
+    ref,
+    pullRequest,
+    changes,
+    diff,
+    reports: [{ agent: "a", model: "m", text: "[]" }],
+    maxDiffBytes: 1e6,
+  });
+  assert.ok(!out.includes("Changed since previous review"));
+});
+
 test("buildReviewerContext includes the project context section when provided", () => {
   const out = buildReviewerContext({
     ref,

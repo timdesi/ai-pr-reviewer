@@ -90,6 +90,10 @@ omits** behavior an AC demands **in this repo's scope**. Quote the AC in
 `description` and the relevant code in `evidence`. Never report an AC whose
 behavior belongs to another repo (e.g. the UI) — the linked-tickets section and
 project context state this repo's role. Without a Jira section, skip this area.
+When the input lists a `## Previous AI review — AC coverage` baseline, do **not**
+re-raise an AC a previous review already judged unless this PR's diff changes
+the code that satisfies it — the consensus owns AC verdicts; your job is only
+genuinely new or regressed scope.
 
 Report test-coverage gaps as LOW/MEDIUM, escalating to HIGH only when the
 missing test protects a security- or crash-critical path. A missing test is not

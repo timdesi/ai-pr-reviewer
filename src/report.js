@@ -12,7 +12,7 @@
 // Both end with a "Jira coverage" appendix (ticket link + AC verdict table)
 // when the review ran with Jira ticket context (see src/jira.js).
 
-import { renderJiraAppendix } from "./jira.js";
+import { renderJiraAppendix, renderJiraDeltaAppendix } from "./jira.js";
 import { APP_VERSION } from "./version.js";
 
 const SEVERITY_ICON = { CRITICAL: "🔴", HIGH: "🟠", MEDIUM: "🟡", LOW: "⚪" };
@@ -320,7 +320,7 @@ function pushNotes(lines, notes) {
   lines.push("");
 }
 
-function pushBody(lines, { report, ref, baseUrl, internal, jiraTickets, policy }) {
+function pushBody(lines, { report, ref, baseUrl, internal, jiraTickets, policy, prevSha }) {
   // Reviewer D's language findings are pulled out of the code gate: they are
   // always rendered in their own section (visible feedback), and only
   // HIGH/CRITICAL language findings influence the verdict. The internal report
@@ -352,24 +352,29 @@ function pushBody(lines, { report, ref, baseUrl, internal, jiraTickets, policy }
     pushNotes(lines, report?.notes);
     pushDropped(lines, report?.dropped);
   }
-  pushJiraApp(lines, jiraTickets, report?.acceptance_criteria);
+  pushJiraApp(lines, jiraTickets, report?.acceptance_criteria, { comment: !internal, prevSha });
 }
 
 /**
  * Appends the "Jira coverage" appendix (ticket link + per-AC verdict table)
- * when tickets exist.
+ * when tickets exist. In the public comment (not internal) it shows only the
+ * delta since the previous review when a baseline exists — a re-review should
+ * not re-post the same table as if it were new findings — and falls back to the
+ * full table on a first review.
  */
-function pushJiraApp(lines, jiraTickets, verdicts) {
-  const text = renderJiraAppendix(jiraTickets, verdicts);
+function pushJiraApp(lines, jiraTickets, verdicts, { comment = false, prevSha = null } = {}) {
+  const text = comment
+    ? renderJiraDeltaAppendix(jiraTickets, verdicts, prevSha) || renderJiraAppendix(jiraTickets, verdicts)
+    : renderJiraAppendix(jiraTickets, verdicts);
   if (!text) return;
   lines.push(text.replace(/\n+$/, ""));
   lines.push("");
 }
 
 /** The public comment: what a PR author sees after a review. */
-export function renderComment({ report, ref, pullRequest, baseUrl, jiraTickets, policy, degraded } = {}) {
+export function renderComment({ report, ref, pullRequest, baseUrl, jiraTickets, policy, degraded, prevSha } = {}) {
   const lines = [];
-  pushBody(lines, { report, ref, baseUrl, jiraTickets, policy, internal: false });
+  pushBody(lines, { report, ref, baseUrl, jiraTickets, policy, internal: false, prevSha });
   lines.push("---");
   const partial = Array.isArray(degraded) && degraded.length
     ? ` · partial review (${degraded.length} review pass${degraded.length > 1 ? "es" : ""} unavailable)`

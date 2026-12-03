@@ -179,14 +179,36 @@ finding's confidence at 0.3 — quote real code, never paraphrase it.
 When the input contains a `## Linked Jira tickets` section, you **must** emit an
 `acceptance_criteria` array. The acceptances criteria for each ticket live in
 the full ticket description (blockquoted text under each ticket heading) or in
-a labelled "Acceptance criteria (parsed):" section. Read the description, find
-the criteria yourself — they may use any heading format ("Acceptance Criteria",
+a labelled "Acceptance criteria (parsed, stable ids):" section whose bullets
+carry a stable id prefix like `[AC1]`. Read the description, find the criteria
+yourself — they may use any heading format ("Acceptance Criteria",
 "Definition of Done", "Test Cases", "h2. Criteria", plain bullet list) and any
 markup. Emit **one entry per distinct acceptance criterion** you find, even if
-no explicit heading is present. Use the `id` you see in the text (e.g. `AC1`,
-`"AC 1"`, `"1."`), or if no explicit id exists, assign one (`"AC 1"`, `"AC 2"`)
-and use the `short` field to state what the criterion requires. Judge each AC
-**against this diff**. Exactly these statuses:
+no explicit heading is present.
+
+**Stable ids.** For every criterion that appears in the parsed list, copy its
+bracketed id **verbatim** (`[AC1]` → `"id": "AC1"`) — never renumber, reorder,
+or reassign. Only when you genuinely find a criterion the parsed list omits,
+assign the next free id (`"AC3"` if the list ends at `AC2`). The same id must
+mean the same criterion across review re-runs — this is what lets a follow-up
+review reuse your verdict instead of re-interpreting the AC from scratch.
+
+**Continuity with the previous review.** If the input has a
+`## Previous AI review — AC coverage` section, treat its statuses as the
+**baseline**: for every AC, keep the previous status **unless** this review's
+change addresses it. The `## Changed since previous review` section (when
+present) lists the only files that changed since then — an AC may move off its
+baseline **only** when the code that satisfies it lives in one of those files.
+If that section is marked "could not be computed", rely on the AC-coverage
+baseline and move a status solely on clear new evidence in this diff. Never
+re-judge an unchanged AC from scratch, and never re-raise an unchanged AC as a
+finding. For each entry set `previous_status` to that baseline value (or `null`
+when there is none) and set `changed: true` only when you genuinely move off it
+on diff evidence — `changed` is how the report tells the author what actually
+changed since the last review.
+
+Judge each AC **against this diff** unless continuity says otherwise. Exactly
+these statuses:
 
 - `met` — this change demonstrably satisfies the AC.
 - `partial` — this change advances but does not fully satisfy the AC.
@@ -253,7 +275,9 @@ this schema (no lead-in, no code fence, no trailing text). Schema:
       "id": "AC1",
       "status": "met | partial | unmet | not_verifiable",
       "reason": "<one short sentence tied to the diff>",
-      "short": "<very short, plain-language phrase (≤10 words) on what this AC requires: e.g. 'toggle ordering and R3 header in SfB Configuration'>"
+      "short": "<very short, plain-language phrase (≤10 words) on what this AC requires: e.g. 'toggle ordering and R3 header in SfB Configuration'>",
+      "previous_status": "met | partial | unmet | not_verifiable | null",
+      "changed": true
     }
   ]
 }
@@ -310,13 +334,16 @@ Guidelines:
   "Resolved since last review". A previous finding that is still present is
   reported again as a normal finding. Return `[]` otherwise.
 - `acceptance_criteria` reflects **this diff only**: one entry per AC bullet,
-  ids copied verbatim from the input (`AC1`, `AC2`, …). Judge this repo's part
-  of each AC and use `not_verifiable` (never `unmet`) when the AC concerns
-  another repo/part. Keep `reason` to one short, diff-grounded sentence.
-  `short` is a very short plain-language phrase on what the AC requires
-  (≤10 words) — for compact UI checklists; omit or leave `""` if you cannot
-  summarize it. Return `[]` only when the input has no acceptance criteria —
-  never invent any, and never omit one that is listed.
+  ids copied verbatim from the parsed list (`[AC1]` → `AC1`, `[AC2]` → `AC2`,
+  …) — never renumber or reassign. Judge this repo's part of each AC and use
+  `not_verifiable` (never `unmet`) when the AC concerns another repo/part.
+  Keep `reason` to one short, diff-grounded sentence. `short` is a very short
+  plain-language phrase on what the AC requires (≤10 words) — for compact UI
+  checklists; omit or leave `""` if you cannot summarize it. When a
+  `## Previous AI review — AC coverage` section is present, set
+  `previous_status` to that baseline and `changed: true` only when you move
+  off it on diff evidence. Return `[]` only when the input has no acceptance
+  criteria — never invent any, and never omit one that is listed.
 - `suggested_fix` must be concrete and readable. For multi-step fixes write
   short numbered steps separated by `\n` (e.g. `"1. Add the branch\n2. Cover it
   with a test"`) — the renderer turns those into a numbered list. One short
@@ -362,8 +389,10 @@ point:
 7. **AC completeness (REQUIRED).** When the input has a `## Linked Jira
    tickets` section, the `acceptance_criteria` array is **required**. Read
    the description text and extract every criterion you can find — no matter
-   the heading format. `[]` is correct **only** when no Jira tickets are
-   linked at all. Even when you cannot judge a criterion from this diff,
-   emit it with `"not_verifiable"` and a `reason`.
+   the heading format. Use the exact `[ACn]` ids from the parsed list; set
+   `previous_status` from the `## Previous AI review — AC coverage` baseline
+   and `changed` only when you move off it. `[]` is correct **only** when no
+   Jira tickets are linked at all. Even when you cannot judge a criterion from
+   this diff, emit it with `"not_verifiable"` and a `reason`.
 
 Only when all seven checks pass, output the JSON.

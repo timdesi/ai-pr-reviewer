@@ -302,14 +302,19 @@ export function renderJiraContext(tickets) {
     if (t.reporter) extras.push(`Reporter: ${t.reporter}`);
     if (t.labels && t.labels.length) extras.push(`Labels: ${t.labels.join(", ")}`);
     if (extras.length) lines.push(`- ${extras.join("  ")}`);
-    // Mechanical AC bullets (from heading-based extraction).
+    // Mechanical AC bullets (from heading-based extraction). Each bullet gets a
+    // stable positional id ([AC1], [AC2], …) so the reviewers/consensus can
+    // reference the same criterion across review re-runs: consensus copies the
+    // bracketed id verbatim into its acceptance_criteria verdicts, which lets a
+    // later review carry the previous verdicts forward instead of
+    // re-interpreting the same AC differently.
     const acs = acItems(t.acceptanceCriteria);
     if (acs.length) {
-      lines.push("- **Acceptance criteria (parsed):**");
-      for (const item of acs) {
-        lines.push(`  - ${item[0]}`);
+      lines.push("- **Acceptance criteria (parsed, stable ids):**");
+      acs.forEach((item, i) => {
+        lines.push(`  - [AC${i + 1}] ${item[0]}`);
         for (const sub of item.slice(1)) lines.push(`    - ${sub}`);
-      }
+      });
     }
     // Full raw description — the AI reads the real intent, not just what the
     // parser found. This makes the review resilient to headings the parser
@@ -396,8 +401,8 @@ function acShort(id, headBody, verdictShort) {
  * Overview tab (`status.jiraAc`). Pure + non-fatal: errors yield `[]`.
  *
  * Cards: `{ key, url, meta, summary, counts, items }` where `items` are
- * `{ id, status, headLine, subs, reason, short }` (id/status null when no
- * verdict).
+ * `{ id, status, headLine, subs, reason, short, previous_status, changed }`
+ * (id/status null when no verdict).
  */
 export function buildAcView(tickets, verdicts = []) {
   const list = (tickets || []).filter((t) => t && !t.error && (t.summary || t.acceptanceCriteria));
@@ -417,7 +422,7 @@ export function buildAcView(tickets, verdicts = []) {
     let matched = 0;
     const items = acItems(t.acceptanceCriteria).map((item) => {
       const v = verdictForAc(item, verdictsFor);
-      if (!v) return { id: null, status: null, reason: "", headLine: item[0] || "", subs: item.slice(1) };
+      if (!v) return { id: null, status: null, reason: "", headLine: item[0] || "", subs: item.slice(1), previous_status: null, changed: false };
       counts[v.status] = (counts[v.status] || 0) + 1;
       matched++;
       const head = item[0] || "";
@@ -429,6 +434,10 @@ export function buildAcView(tickets, verdicts = []) {
         headLine,
         short: acShort(v.id, headLine, v.short),
         subs: item.slice(1),
+        // AC-continuity metadata: where the previous review stood on this AC
+        // and whether this review explicitly changed it (set by consensus).
+        previous_status: v.previous_status || null,
+        changed: v.changed === true,
       };
     });
     cards.push({
@@ -471,6 +480,92 @@ export function renderJiraAppendix(tickets, verdicts = []) {
         lines.push(`| ${criterion} | ${acStatusLabel(it.status)} | ${cellText(it.reason)} |`);
       }
     }
+    lines.push("");
+  }
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n") + "\n";
+}
+
+// Stable display order for the "unchanged since last review" count line.
+const AC_COUNT_ORDER = [
+  ["met", "Met"],
+  ["partial", "Partial"],
+  ["unmet", "Unmet"],
+  ["not_verifiable", "not verified"],
+];
+
+/**
+ * Public-comment variant of the Jira coverage appendix. Instead of re-posting
+ * the whole per-AC table — which makes an unchanged re-review look like new
+ * findings — show only what moved since the previous review.
+ *
+ * - No baseline (first review, or a report whose verdicts carry no
+ *   `previous_status`): returns "" so the caller renders the full table.
+ * - Nothing changed: one line under the heading (no table).
+ * - Some changed: per-ticket tables with `Previous → Current` + reason, plus a
+ *   one-liner counting the untouched criteria.
+ *
+ * Drives entirely off the verdicts' own `previous_status`/`changed` (set by
+ * consensus against the carried-forward baseline), so no extra job state is
+ * needed to answer "what is new in this review?".
+ */
+export function renderJiraDeltaAppendix(tickets, verdicts = [], prevSha = null) {
+  const cards = buildAcView(tickets, verdicts);
+  if (!cards.length) return "";
+  const flat = Array.isArray(verdicts) ? verdicts : [];
+  if (!flat.some((v) => v && v.previous_status != null)) return ""; // no baseline → full table
+
+  const sha = prevSha ? String(prevSha).slice(0, 8) : "the last review";
+  const head = `### Jira coverage — changes since ${sha}`;
+
+  let changed = 0;
+  let untouched = 0;
+  const counts = {};
+  const changedByTicket = new Map(); // ticket key -> [items]
+  for (const card of cards) {
+    for (const it of card.items) {
+      if (!it.id || !it.status) continue;
+      counts[it.status] = (counts[it.status] || 0) + 1;
+      const moved = it.previous_status != null && (it.changed === true || it.status !== it.previous_status);
+      if (moved || it.previous_status == null) {
+        changed++;
+        const list = changedByTicket.get(card.key) || [];
+        list.push(it);
+        changedByTicket.set(card.key, list);
+      } else {
+        untouched++;
+      }
+    }
+  }
+
+  if (changed === 0) {
+    const countLabel = AC_COUNT_ORDER.map(([s, label]) => (counts[s] ? `${counts[s]} ${label}` : ""))
+      .filter(Boolean)
+      .join(" · ");
+    const suffix = countLabel ? ` — ${countLabel}` : "";
+    return `${head}\n\nNo acceptance criterion changed since ${sha}${suffix}. The verdicts and reasons from the previous review stand for this repo's scope.\n`;
+  }
+
+  const lines = [head, ""];
+  for (const card of cards) {
+    const items = changedByTicket.get(card.key) || [];
+    if (!items.length) continue;
+    const title = `${card.key}${card.summary ? ` — ${card.summary}` : ""}`;
+    lines.push(card.url ? `**[${title}](${card.url})**` : `**${title}**`);
+    lines.push("", "| Acceptance criterion | Status | Since last review | Notes |", "|---|---|---|---|");
+    for (const it of items) {
+      const label = String(it.short || it.headLine || "").trim();
+      const criterion = it.id ? (label ? `${it.id} — ${cellText(label)}` : `${it.id}`) : cellText(label);
+      const current = acStatusLabel(it.status);
+      const since = it.previous_status != null
+        ? `Changed: ${acStatusLabel(it.previous_status)} → ${current}`
+        : `New`;
+      lines.push(`| ${criterion} | ${current} | ${since} | ${cellText(it.reason)} |`);
+    }
+    lines.push("");
+  }
+  if (untouched > 0) {
+    lines.push(`_${untouched} other acceptance ${untouched === 1 ? "criterion" : "criteria"} unchanged since ${sha}._`);
     lines.push("");
   }
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
