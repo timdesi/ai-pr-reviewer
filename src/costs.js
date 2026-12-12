@@ -11,6 +11,9 @@
 // cache_write }`, in `<currency>` per million tokens. Both `providers` (V2) and
 // `provider` (V1) top-level keys are accepted. We read whichever file is
 // present (first match wins) and build a `"provider/model" -> price` map.
+// `opencode.json`, `opencode.jsonc` and the template are all strict-JSON
+// readable here; a `.jsonc` with `//` comments is skipped (falls through to
+// the next candidate) just like any unreadable file.
 
 import { readFileSync, existsSync } from "node:fs";
 
@@ -19,12 +22,25 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Candidate opencode config files to read pricing from (first with prices wins). */
+/**
+ * Candidate opencode config files to read pricing/catalog from (first with
+ * prices wins). opencode's own config file is usually `opencode.jsonc`, so we
+ * try the `.json` and `.jsonc` names for both the HOME config and the
+ * app-shipped `.opencode/` config. The portable `docker/opencode.json.template`
+ * stays last so a deployment that ships its real config next to its agents
+ * never silently falls back to the placeholder ids.
+ */
 export function defaultPriceCandidates({ projectRoot, home, override } = {}) {
   const candidates = [];
   if (override) candidates.push(override);
-  if (home) candidates.push(`${home}/.config/opencode/opencode.json`);
-  if (projectRoot) candidates.push(`${projectRoot}/docker/opencode.json.template`);
+  if (home) {
+    candidates.push(`${home}/.config/opencode/opencode.json`);
+    candidates.push(`${home}/.config/opencode/opencode.jsonc`);
+  }
+  if (projectRoot) {
+    candidates.push(`${projectRoot}/.opencode/opencode.jsonc`);
+    candidates.push(`${projectRoot}/docker/opencode.json.template`);
+  }
   return candidates;
 }
 

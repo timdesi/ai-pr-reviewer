@@ -175,7 +175,7 @@ The ones you'll touch first:
 
 Reviewers are [OpenCode](https://opencode.ai) agents, so any model your OpenCode
 install can reach works. Model IDs use OpenCode's `provider/model` form, e.g.
-`REVIEWER_MODEL_A=llmgw-msp/DeepSeek-V4-Flash`.
+`REVIEWER_MODEL_A=llmgw-msp/DeepSeek-V4.1-Flash`.
 
 [`docker/opencode.json.template`](docker/opencode.json.template) shows a
 complete multi-provider setup against an OpenAI/Anthropic-compatible gateway.

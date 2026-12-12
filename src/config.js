@@ -148,8 +148,8 @@ export const DEFAULT_MODEL_OVERRIDES = {
   "llmgw/claude-haiku-5-5": "Claude Haiku 5.5",
   "llmgw-gpt/gpt-6-luna": "GPT-6 Luna",
   "llmgw-openai/deepseek-v4-pro": "DeepSeek V4 Pro",
-  "llmgw-msp/glm-52": "GLM-5 (MSP)",
-  "llmgw-msp/DeepSeek-V4-Flash": "DeepSeek V4 Flash (MSP)",
+  "llmgw-msp/GLM-5.3-Flash": "GLM-5.3 Flash (MSP)",
+  "llmgw-msp/DeepSeek-V4.1-Flash": "DeepSeek V4.1 Flash (MSP)",
   "llmgw-msp/Qwen-27B": "Qwen 27B (MSP)",
   "llmgw-deepseek-flash/deepseek-v4-flash": "DeepSeek V4 Flash",
 };

@@ -142,8 +142,8 @@ test("server /api/models marks image-capable models and gates the vision slot", 
     assert.equal(byId["llmgw-msp/Qwen-27B"], true, "Qwen 27B is image-capable");
     assert.equal(byId["llmgw-openai/deepseek-v4-pro"], false, "DeepSeek V4 Pro is text-only");
     assert.equal(byId["llmgw-deepseek-flash/deepseek-v4-flash"], false, "DeepSeek V4 Flash is text-only");
-    assert.equal(byId["llmgw-msp/DeepSeek-V4-Flash"], false, "DeepSeek V4 Flash 0731 is text-only");
-    assert.equal(byId["llmgw-msp/glm-52"], false, "GLM-5.2 is text-only");
+    assert.equal(byId["llmgw-msp/DeepSeek-V4.1-Flash"], false, "DeepSeek V4.1 Flash is text-only");
+    assert.equal(byId["llmgw-msp/GLM-5.3-Flash"], false, "GLM-5.3 Flash is text-only");
     assert.equal(byId["llmgw-glm/glm-5"], undefined, "GLM-5 MaaS removed from config");
     assert.equal(j.assigned.vision, "", "no VISION_MODEL env → unset default (transcription disabled)");
 

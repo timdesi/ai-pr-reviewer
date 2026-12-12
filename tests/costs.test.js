@@ -135,9 +135,9 @@ test("loadModelBaseUrls: provider-level base URL, per-model overrides", () => {
   const file = tmpConfig({
     providers: {
       "llmgw-msp": {
-        settings: { baseURL: "https://farm/msp/glm-5.2/v1" },
+        settings: { baseURL: "https://farm/msp/glm-5.3-flash/v1" },
         models: {
-          "glm-52": {},
+          "GLM-5.3-Flash": {},
           "Qwen-27B": { settings: { baseURL: "https://farm/msp/qwen-27b/v1" } },
         },
       },
@@ -148,7 +148,7 @@ test("loadModelBaseUrls: provider-level base URL, per-model overrides", () => {
     },
   });
   assert.deepEqual(loadModelBaseUrls([file]), {
-    "llmgw-msp/glm-52": "https://farm/msp/glm-5.2/v1",
+    "llmgw-msp/GLM-5.3-Flash": "https://farm/msp/glm-5.3-flash/v1",
     "llmgw-msp/Qwen-27B": "https://farm/msp/qwen-27b/v1",
     "llmgw-openai/deepseek-v4-pro": "https://farm/api/openai",
   });
@@ -198,7 +198,45 @@ test("fmtMoney trims zeros and handles tiny values", () => {
   assert.equal(fmtMoney(null), "—");
 });
 
-test("defaultPriceCandidates prefers override then HOME then project", () => {
+test("defaultPriceCandidates prefers override, json+jsonc HOME, project jsonc, then template", () => {
   const p = defaultPriceCandidates({ projectRoot: "/proj", home: "/home/u", override: "/etc/x.json" });
-  assert.deepEqual(p, ["/etc/x.json", "/home/u/.config/opencode/opencode.json", "/proj/docker/opencode.json.template"]);
+  assert.deepEqual(p, [
+    "/etc/x.json",
+    "/home/u/.config/opencode/opencode.json",
+    "/home/u/.config/opencode/opencode.jsonc",
+    "/proj/.opencode/opencode.jsonc",
+    "/proj/docker/opencode.json.template",
+  ]);
+  // No override => HOME configs come first; template is always last.
+  assert.deepEqual(defaultPriceCandidates({ projectRoot: "/proj", home: "/home/u" }), [
+    "/home/u/.config/opencode/opencode.json",
+    "/home/u/.config/opencode/opencode.jsonc",
+    "/proj/.opencode/opencode.jsonc",
+    "/proj/docker/opencode.json.template",
+  ]);
+});
+
+test("loadModelPrices/listAvailableModels read an opencode.jsonc config", () => {
+  // opencode's default config file is `opencode.jsonc`; pricing must resolve
+  // from it (regression: only `opencode.json` + the template were candidates,
+  // so a real `.jsonc`-only deployment showed €0 and the placeholder catalog).
+  const dir = mkdtempSync(path.join(os.tmpdir(), "costs-test-"));
+  const file = path.join(dir, "opencode.jsonc");
+  writeFileSync(file, JSON.stringify({
+    providers: {
+      myprovider: {
+        models: {
+          fast: { cost: { input: 0.068, output: 0.153 } },
+          slow: {}, // no cost -> skipped
+        },
+      },
+    },
+  }));
+  assert.deepEqual(loadModelPrices([file])["myprovider/fast"], {
+    input: 0.068,
+    output: 0.153,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  assert.deepEqual(listAvailableModels([file]).map((m) => m.id), ["myprovider/fast", "myprovider/slow"]);
 });

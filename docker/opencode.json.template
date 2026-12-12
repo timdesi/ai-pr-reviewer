@@ -81,31 +81,31 @@
       "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "LLM Gateway MSP (Example)",
       "settings": {
-        "baseURL": "https://llm-gateway.example.com/api/providers/example/msp/glm-5.2/v1",
+        "baseURL": "https://llm-gateway.example.com/api/providers/example/msp/glm-5.3-flash/v1",
         "apiKey": "{env:ANTHROPIC_AUTH_TOKEN}"
       },
       "models": {
-        "glm-52": {
-          "name": "GLM-5 (LLM Gateway MSP)",
+        "GLM-5.3-Flash": {
+          "name": "GLM-5.3 Flash (LLM Gateway MSP)",
           "capabilities": { "input": ["text"], "output": ["text"] },
           "limit": { "context": 262144, "output": 131072 },
           "cost": {
-            "input": 0.418,
-            "output": 1.338,
-            "cache": { "read": 0.078, "write": 0.418 }
+            "input": 0.098,
+            "output": 0.311,
+            "cache": { "read": 0.016, "write": 0.098 }
           }
         },
-        "DeepSeek-V4-Flash": {
-          "name": "DeepSeek V4 Flash (LLM Gateway MSP)",
+        "DeepSeek-V4.1-Flash": {
+          "name": "DeepSeek V4.1 Flash (LLM Gateway MSP)",
           "capabilities": { "input": ["text"], "output": ["text"] },
           "settings": {
-            "baseURL": "https://llm-gateway.example.com/api/providers/example/msp/deepseek-v4-flash/v1"
+            "baseURL": "https://llm-gateway.example.com/api/providers/example/msp/deepseek-v4.1-flash/v1"
           },
           "limit": { "context": 262144, "output": 131072 },
           "cost": {
-            "input": 0.068,
-            "output": 0.153,
-            "cache": { "read": 0.014, "write": 0.068 }
+            "input": 0.164,
+            "output": 0.491,
+            "cache": { "read": 0.005, "write": 0.164 }
           }
         },
         "Qwen-27B": {

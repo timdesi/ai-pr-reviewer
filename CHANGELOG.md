@@ -10,6 +10,32 @@ below the `v0.2.x` entries.
 
 ---
 
+## v0.6.1 — 2026-12-12 — AI Farm MSP model refresh (retiring models replaced)
+
+### AI Farm MSP models: DeepSeek-V4-Flash → V4.1-Flash, GLM-5.2 → GLM-5.3-Flash
+
+- The farm retired `DeepSeek-V4-Flash-0731` (MSP) and the GLM-5.2 endpoint on
+  **2026-12-14**. The bundled `docker/opencode.json.template` and
+  `DEFAULT_MODEL_OVERRIDES` now ship their replacements:
+  `llmgw-msp/DeepSeek-V4.1-Flash` and `llmgw-msp/GLM-5.3-Flash`
+  (`…/msp/deepseek-v4.1-flash/v1`, `…/msp/glm-5.3-flash/v1`). `REVIEWER_MODEL_A`
+  default and the model-picker overrides follow.
+
+### Dashboard costs / model catalog now read the real opencode config
+
+- `defaultPriceCandidates` only ever looked at `~/.config/opencode/opencode.json`
+  and the placeholder `docker/opencode.json.template`. A deployment whose
+  opencode config is the standard `opencode.jsonc` thus fell through to the
+  placeholder ids: dashboard costs read **€0** and the model picker offered
+  unresolvable placeholder ids (saving one could poison `.models.json`).
+- The candidates now also include `~/.config/opencode/opencode.jsonc` and the
+  app-shipped `.opencode/opencode.jsonc`, with the template still last, so a
+  deployment that ships its real config never silently falls back. Deployments
+  can also point `OPENCODE_CONFIG` (used for pricing/catalog only — never read
+  by opencode at runtime) directly at their real config file.
+
+---
+
 ## v0.6.0 — 2026-12-03 — Reviewer D no longer flags pre-existing translations; AC verdicts stop flip-flopping
 
 ### Translation reviews stop flagging pre-existing translations on unchanged lines (#31/#32)
