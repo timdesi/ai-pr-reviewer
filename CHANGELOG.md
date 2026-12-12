@@ -10,6 +10,23 @@ below the `v0.2.x` entries.
 
 ---
 
+## v0.6.3 — 2026-12-12 — Terminal PRs are remembered locally (no repeated live lookups)
+
+- Merged, declined, superseded and deleted (404) PRs are now recorded in
+  `<JOBS_DIR>/.pull-states.json` together with the review job they were learned
+  at. Later refresh cycles **skip the platform entirely** for them, and the row
+  renders with its real state/owner on the very first request — even right after
+  a restart, before any live lookup runs.
+- A marker is bound to its review job: a new review on the same PR (e.g. a
+  reopened declined PR) re-checks it live. Declined markers also expire after
+  seven days because Bitbucket DC allows reopening; merged/superseded/deleted
+  are permanent.
+- The file is pruned to the PRs still in the job dir on every save, and a
+  corrupt or missing file is treated as empty — it can neither grow unbounded
+  nor break the dashboard.
+
+---
+
 ## v0.6.2 — 2026-12-12 — PRs tab renders immediately (live state refreshes in the background)
 
 ### Why the PRs tab went blank on a long-lived deployment

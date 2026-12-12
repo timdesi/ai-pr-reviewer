@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 
 import { buildPullMap, listPulls, keyOf, clearPullCache, awaitPullRefresh } from "../src/pulls.js";
+import { clearPullStateStores } from "../src/pullState.js";
 
 // --- helpers ----------------------------------------------------------------
 
@@ -333,6 +334,48 @@ test("closed PRs skip the commit lookup (halves dashboard traffic)", async () =>
   assert.equal(p.stale, true, "still stale (head moved past the reviewed SHA)");
   assert.deepEqual(p.newCommits, [], "no commit list for a PR that can never be re-reviewed");
   assert.equal(client.calls.commits.length, 0);
+});
+
+test("terminal PRs are remembered on disk and never looked up again (survives a restart)", async () => {
+  clearPullCache();
+  clearPullStateStores();
+  const cfg = freshCfg();
+  const ref = { projectKey: "ACME", repoSlug: "acme-app", prId: 5730 };
+  makeJobDir(cfg.dirs.jobs, "ACME-acme-app-PR5730-aaa11111", {
+    ref,
+    reviewedSha: "aaa11111",
+    startedAt: "2026-10-20T09:00:00.000Z",
+    title: "PR #5730",
+  });
+  const client = fakeClient({
+    heads: { "ACME/acme-app#5730": "ccc99999" },
+    meta: { "ACME/acme-app#5730": { state: "MERGED", closed: true, author: { displayName: "Ada" } } },
+  });
+
+  const first = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  assert.equal(first.pulls[0].closed, true);
+  assert.equal(client.calls.head.length, 1);
+  assert.ok(existsSync(path.join(cfg.dirs.jobs, ".pull-states.json")), "terminal state persisted");
+
+  // Simulate a restart: in-memory head cache AND the loaded store are dropped,
+  // the file on disk survives (it lives on the PVC in the deployment).
+  clearPullCache();
+  clearPullStateStores();
+  const second = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  assert.equal(client.calls.head.length, 1, "no Bitbucket lookup for a terminal PR");
+  assert.equal(second.pulls[0].closed, true);
+  assert.equal(second.pulls[0].owner, "Ada", "owner comes from the marker, no network");
+
+  // A new review job for the same PR means its state may have changed again.
+  makeJobDir(cfg.dirs.jobs, "ACME-acme-app-PR5730-bbb22222", {
+    ref,
+    reviewedSha: "bbb22222",
+    startedAt: "2026-10-21T09:00:00.000Z",
+    title: "PR #5730",
+  });
+  clearPullCache();
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  assert.equal(client.calls.head.length, 2, "a newer review job re-checks the PR live");
 });
 
 test("head lookups that fail do not break the pull list; up-to-date PRs are not stale", async () => {

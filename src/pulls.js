@@ -27,6 +27,7 @@
 
 import { listJobs } from "./pipeline.js";
 import { log } from "./log.js";
+import { pullStateStoreFor } from "./pullState.js";
 
 // Stage names that mean a review is still in flight for this PR.
 const RUNNING = new Set(["fetch", "review", "consensus", "render", "publish"]);
@@ -218,11 +219,20 @@ async function commitsSince(client, pull, lastReviewed) {
   return { newCommits: [...newPart].sort(byNewest).slice(0, 25), historyRewritten: false };
 }
 
-async function enrichOne(pull, client, { ttlMs }) {
+async function enrichOne(pull, client, { ttlMs, state }) {
   const now = Date.now();
   const cached = headCache.get(pull.key);
   if (cached && now - cached.ts < ttlMs) {
     applyHead(pull, cached.res);
+    return;
+  }
+
+  // Terminal PRs (merged / declined / deleted) are remembered on disk, so a
+  // refresh cycle never asks Bitbucket about them again. A newer review job for
+  // the same PR (entry.job mismatch) makes skipFor() return null → re-check.
+  const terminal = state?.skipFor(pull, now);
+  if (terminal) {
+    applyHead(pull, terminal);
     return;
   }
 
@@ -245,6 +255,8 @@ async function enrichOne(pull, client, { ttlMs }) {
   const gen = headGen.get(pull.key) || 0;
   const fetching = fetchHeadState(client, pull).then((res) => {
     if ((headGen.get(pull.key) || 0) === gen) headCache.set(pull.key, { ts: Date.now(), res });
+    // Remember terminal states so later cycles skip the network for this PR.
+    state?.remember(pull, res);
     applyHead(pull, res);
     return res;
   });
@@ -311,7 +323,7 @@ async function fetchHeadState(client, pull) {
 }
 
 /** Fetch live head state for every pull concurrently (bounded). */
-async function enrich(pulls, client, { ttlMs, concurrency }) {
+async function enrich(pulls, client, { ttlMs, concurrency, state }) {
   if (!client || !pulls.length) return;
   const workers = Math.min(concurrency, Math.max(1, pulls.length));
   let cursor = 0;
@@ -319,7 +331,7 @@ async function enrich(pulls, client, { ttlMs, concurrency }) {
     Array.from({ length: workers }, async () => {
       while (cursor < pulls.length) {
         const p = pulls[cursor++];
-        await enrichOne(p, client, { ttlMs });
+        await enrichOne(p, client, { ttlMs, state });
       }
     }),
   );
@@ -357,6 +369,25 @@ function applyCachedHeads(pulls) {
 }
 
 /**
+ * Apply persisted terminal markers (merged/declined/deleted) so those rows show
+ * their real state and owner immediately — even on the first request after a
+ * restart, before any live lookup runs.
+ */
+function applyMarkers(pulls, state) {
+  if (!state) return;
+  for (const p of pulls) {
+    const res = state.skipFor(p);
+    if (res) applyHead(p, res);
+  }
+}
+
+/** The persisted marker store for a config's jobs dir (null when unavailable). */
+function stateFor(config) {
+  const jobsDir = config?.dirs?.jobs;
+  return jobsDir ? pullStateStoreFor(jobsDir) : null;
+}
+
+/**
  * Start (or join) the single background refresh cycle. Returns the cycle's
  * promise, or null when one is already running / the inter-cycle gap has not
  * elapsed / no client is configured. Never rejects.
@@ -370,12 +401,18 @@ export function kickPullRefresh(
   if (refreshPromise) return refreshPromise;
   if (Date.now() - lastRefreshAt < MIN_REFRESH_GAP_MS) return null;
   const startedAt = Date.now();
+  const state = stateFor(config);
   refreshPromise = (async () => {
     try {
       // Rebuild from the jobs dir so PRs created since the last poll are picked
       // up too; enrich() walks most-recent-first (buildPullMap's sort).
       const pulls = buildPullMap(listJobs(config), config);
-      await enrichAll(pulls, { client, clients, ttlMs, concurrency });
+      await enrichAll(pulls, { client, clients, ttlMs, concurrency, state });
+      if (state) {
+        // Prune markers for PRs no longer in the job history, then persist.
+        state.prune(new Set(pulls.map((p) => p.key)));
+        state.save();
+      }
       log.info(`pulls: background refresh finished in ${Date.now() - startedAt}ms (${pulls.length} PRs)`);
     } catch (err) {
       log.warn(`pulls: background refresh failed: ${err?.message || err}`);
@@ -420,10 +457,22 @@ export async function listPulls(
   const pulls = buildPullMap(listJobs(config), config);
   const anyClient = !!client || (!!clients && Object.keys(clients).length > 0);
   const wantLive = live && anyClient && pulls.length > 0;
+  const state = stateFor(config);
+  // Persisted terminal markers first: merged/declined/deleted rows render with
+  // their real state on the very first request, no network needed.
+  applyMarkers(pulls, state);
   if (wantLive) {
     applyCachedHeads(pulls);
-    if (blocking) await enrichAll(pulls, { client, clients, ttlMs, concurrency });
-    else kickPullRefresh(config, { client, clients, ttlMs, concurrency });
+    if (blocking) {
+      await enrichAll(pulls, { client, clients, ttlMs, concurrency, state });
+      // Blocking callers (tests/one-shot) persist what they learned, like a cycle.
+      if (state) {
+        state.prune(new Set(pulls.map((p) => p.key)));
+        state.save();
+      }
+    } else {
+      kickPullRefresh(config, { client, clients, ttlMs, concurrency });
+    }
   }
   return { pulls, live: wantLive, refreshing: !!refreshPromise };
 }
