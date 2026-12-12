@@ -10,6 +10,26 @@ below the `v0.2.x` entries.
 
 ---
 
+## v0.6.2 — 2026-12-12 — PRs tab renders immediately (live state refreshes in the background)
+
+### Why the PRs tab went blank on a long-lived deployment
+
+- `GET /api/pulls` enriched **every PR the job dir had ever reviewed** with a
+  live platform lookup before responding. Platform requests are paced
+  process-wide (≈5 starts/second), so a few hundred PRs meant minutes of work
+  per poll — past the ingress's 30 s timeout. The tab stayed empty while the
+  Jobs tab (local data only) was fine.
+- The endpoint now serves local job data plus whatever head state is already
+  cached, and kicks **one** background refresh (single-flight, paced). The
+  dashboard's 30 s poll picks each PR up as its lookup lands, so the list paints
+  immediately and fills in.
+- Head state is cached 5 minutes (was 60 s) and served stale while a refresh
+  runs; a completed review still invalidates just that PR, not the whole cache.
+- Merged/declined PRs skip the commit-list lookup — they can never be
+  re-reviewed, and that second request was nearly half the dashboard's traffic.
+
+---
+
 ## v0.6.1 — 2026-12-12 — AI Farm MSP model refresh (retiring models replaced)
 
 ### AI Farm MSP models: DeepSeek-V4-Flash → V4.1-Flash, GLM-5.2 → GLM-5.3-Flash

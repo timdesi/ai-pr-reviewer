@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 
-import { buildPullMap, listPulls, keyOf, clearPullCache } from "../src/pulls.js";
+import { buildPullMap, listPulls, keyOf, clearPullCache, awaitPullRefresh } from "../src/pulls.js";
 
 // --- helpers ----------------------------------------------------------------
 
@@ -142,7 +142,7 @@ test("listPulls(live) flags stale PRs and lists new commits via the PR commit li
     prCommits: { "ACME/acme-app#5580": ["ccc99999", "fff88888", "aaa11111"] }, // newest-first
   });
 
-  const { pulls, live } = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const { pulls, live } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(live, true);
   const p = pulls[0];
   assert.equal(p.headSha, "ccc99999");
@@ -171,13 +171,13 @@ test("live head is cached within TTL and cleared by clearPullCache()", async () 
   });
   const client = fakeClient({ heads: { "ACME/acme-app#5580": "ccc99999" } });
 
-  await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
-  const second = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  const second = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(client.calls.head.length, 1, "cache hit should skip refetch");
   assert.equal(second.pulls[0].stale, true);
 
   clearPullCache();
-  await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(client.calls.head.length, 2, "clearPullCache forces refetch");
 });
 
@@ -206,8 +206,8 @@ test("concurrent listPulls share one in-flight Bitbucket fetch per PR (coalescin
   };
 
   const [a, b] = await Promise.all([
-    listPulls(cfg, { client: slowClient, live: true, ttlMs: 600_000 }),
-    listPulls(cfg, { client: slowClient, live: true, ttlMs: 600_000 }),
+    listPulls(cfg, { client: slowClient, live: true, blocking: true, ttlMs: 600_000 }),
+    listPulls(cfg, { client: slowClient, live: true, blocking: true, ttlMs: 600_000 }),
   ]);
   assert.equal(client.calls.head.length, 1, "same PR fetched once despite two concurrent callers");
   assert.equal(client.calls.commits.length, 1);
@@ -247,7 +247,7 @@ test("clearPullCache() mid-flight does not lose coalescing for newer callers", a
   const settle = () => new Promise((r) => setImmediate(r));
 
   // Caller 1 starts a fetch and stays in flight.
-  const pA = listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const pA = listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   await settle();
   assert.equal(client.calls.head, 1);
 
@@ -257,9 +257,9 @@ test("clearPullCache() mid-flight does not lose coalescing for newer callers", a
 
   // Newer callers must coalesce onto a shared fresh fetch, and the stale first
   // settle must NOT evict that entry (the re-opened duplicate window from #10).
-  const pB = listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const pB = listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   await settle();
-  const pC = listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const pC = listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   await settle();
   assert.equal(client.calls.head, 2, "one fresh fetch after the clear; third caller shares it");
 
@@ -269,6 +269,70 @@ test("clearPullCache() mid-flight does not lose coalescing for newer callers", a
   assert.equal(a.pulls[0].headSha, "zzz99999");
   assert.equal(b.pulls[0].headSha, "zzz99999");
   assert.equal(c.pulls[0].headSha, "zzz99999");
+});
+
+test("listPulls(live) renders instantly from local data and refreshes in the background", async () => {
+  clearPullCache();
+  const cfg = freshCfg();
+  const ref = { projectKey: "ACME", repoSlug: "acme-app", prId: 5700 };
+  makeJobDir(cfg.dirs.jobs, "ACME-acme-app-PR5700-aaa11111", {
+    ref,
+    reviewedSha: "aaa11111",
+    startedAt: "2026-10-20T09:00:00.000Z",
+    title: "PR #5700",
+  });
+  const base = fakeClient({ heads: { "ACME/acme-app#5700": "ccc99999" } });
+  const slow = {
+    ...base,
+    async getPullRequestRefs(r) {
+      await new Promise((res) => setTimeout(res, 120));
+      return base.getPullRequestRefs(r);
+    },
+  };
+
+  // Regression (PRs tab empty / very late): the request must NOT await Bitbucket.
+  // A full enrichment over a long-lived job dir exceeds the ingress 30 s timeout.
+  const t0 = Date.now();
+  const first = await listPulls(cfg, { client: slow, live: true });
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 100, `listPulls must not wait for the network (took ${elapsed}ms)`);
+  assert.equal(first.refreshing, true, "a background refresh was kicked off");
+  assert.equal(first.pulls.length, 1, "local PR data is returned immediately");
+  assert.equal(first.pulls[0].headSha, undefined, "no live head state yet");
+
+  // A poll during the refresh joins the same cycle (no duplicate lookups).
+  const during = await listPulls(cfg, { client: slow, live: true });
+  assert.equal(during.refreshing, true);
+
+  await awaitPullRefresh();
+  const second = await listPulls(cfg, { client: slow, live: true });
+  assert.equal(second.pulls[0].headSha, "ccc99999", "background refresh filled the cache");
+  assert.equal(second.pulls[0].stale, true);
+  assert.equal(base.calls.head.length, 1, "exactly one head lookup for the PR");
+});
+
+test("closed PRs skip the commit lookup (halves dashboard traffic)", async () => {
+  clearPullCache();
+  const cfg = freshCfg();
+  const ref = { projectKey: "ACME", repoSlug: "acme-app", prId: 5710 };
+  makeJobDir(cfg.dirs.jobs, "ACME-acme-app-PR5710-aaa11111", {
+    ref,
+    reviewedSha: "aaa11111",
+    startedAt: "2026-10-20T09:00:00.000Z",
+    title: "PR #5710",
+  });
+  const client = fakeClient({
+    heads: { "ACME/acme-app#5710": "ccc99999" },
+    prCommits: { "ACME/acme-app#5710": ["ccc99999", "aaa11111"] },
+    meta: { "ACME/acme-app#5710": { state: "MERGED", closed: true } },
+  });
+
+  const { pulls } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  const p = pulls[0];
+  assert.equal(p.closed, true);
+  assert.equal(p.stale, true, "still stale (head moved past the reviewed SHA)");
+  assert.deepEqual(p.newCommits, [], "no commit list for a PR that can never be re-reviewed");
+  assert.equal(client.calls.commits.length, 0);
 });
 
 test("head lookups that fail do not break the pull list; up-to-date PRs are not stale", async () => {
@@ -292,7 +356,7 @@ test("head lookups that fail do not break the pull list; up-to-date PRs are not 
     heads: { "ACME/acme-app#5580": "aaa11111", "ACME/other-app#12": "ERR" },
   });
 
-  const { pulls } = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const { pulls } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   const byId = Object.fromEntries(pulls.map((p) => [p.prId, p]));
   assert.equal(byId["5580"].stale, false, "head equals last reviewed → up to date");
   assert.equal(byId["5580"].newCommits.length, 0);
@@ -318,7 +382,7 @@ test("branch rewritten after the review is detected and surfaced", async () => {
     prCommits: { "ACME/acme-app#5590": ["zzz77777", "yyy66666"] },
   });
 
-  const { pulls } = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const { pulls } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   const p = pulls[0];
   assert.equal(p.stale, true);
   assert.equal(p.historyRewritten, true);
@@ -361,7 +425,7 @@ test("live PR author and state are surfaced (owner + merged/declined → closed)
     },
   });
 
-  const { pulls } = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const { pulls } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   const byId = Object.fromEntries(pulls.map((p) => [p.prId, p]));
   const merged = byId["5600"];
   assert.equal(merged.owner, "Ada Lovelace");
@@ -404,7 +468,7 @@ test("PRs that 404 in Bitbucket (deleted after merge/decline) are notFound + unr
   });
   const client = fakeClient({ heads: { "ACME/acme-app#5604": "404" } });
 
-  const { pulls } = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const { pulls } = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   const p = pulls[0];
   assert.equal(p.prId, 5604);
   assert.equal(p.notFound, true, "404 means Bitbucket no longer has this PR");
@@ -442,7 +506,7 @@ test("listPulls: default concurrency bounds parallel head fetches to 2 for 4 PRs
     },
   };
 
-  await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(maxActive, 2, "the default must cap parallel head lookups at 2");
   assert.equal(refs.length, 4);
 });
@@ -459,8 +523,8 @@ test("listPulls: a 429 head lookup is cached for the TTL and not refetched by th
   });
   const client = fakeClient({ heads: { "ACME/acme-app#5710": "429" } });
 
-  const first = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
-  const second = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const first = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
+  const second = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(client.calls.head.length, 1, "the failed 429 lookup stays cached for the full TTL");
   for (const out of [first, second]) {
     assert.match(out.pulls[0].headError, /HTTP 429/);
@@ -486,11 +550,11 @@ test("clearPullCacheEntry(ref): invalidates only that PR's headCache and infligh
     heads: { "ACME/acme-app#5720": "aaa11111", "ACME/acme-app#5721": "bbb22222" },
   });
 
-  await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(client.calls.head.length, 2, "both PRs fetched once");
 
   clearPullCacheEntry(refA);
-  await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(client.calls.head.filter((r) => r.prId === 5720).length, 2, "PR A refetched");
   assert.equal(client.calls.head.filter((r) => r.prId === 5721).length, 1, "PR B stayed cached");
 });
@@ -531,12 +595,12 @@ test("clearPullCacheEntry(ref): a stale in-flight fetch cannot repopulate the in
   const settle = () => new Promise((r) => setImmediate(r));
 
   // Caller 1 starts the stale fetch and stays in flight.
-  const pStale = listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const pStale = listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   await settle();
   assert.equal(headCalls, 1, "the stale fetch is in flight");
 
   clearPullCacheEntry(ref); // review completes mid-flight
-  const pFresh = listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const pFresh = listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   await settle();
   assert.equal(headCalls, 2, "a fresh fetch started after invalidation");
 
@@ -551,7 +615,7 @@ test("clearPullCacheEntry(ref): a stale in-flight fetch cannot repopulate the in
   assert.equal(a.pulls[0].headSha, "stale-sha", "the stale fetch returned the old head");
   assert.equal(b.pulls[0].headSha, "fresh-sha", "the fresh fetch returned the new head");
 
-  const third = await listPulls(cfg, { client, live: true, ttlMs: 600_000 });
+  const third = await listPulls(cfg, { client, live: true, blocking: true, ttlMs: 600_000 });
   assert.equal(headCalls, 2, "the fresh result is cached; the stale settle did not reopen the entry");
   assert.equal(third.pulls[0].headSha, "fresh-sha", "the invalidated key holds the post-completion head");
 });

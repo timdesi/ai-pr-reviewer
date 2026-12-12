@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { createServer } from "../src/server.js";
+import { awaitPullRefresh } from "../src/pulls.js";
 
 const API = "https://api.github.com";
 const SECRET = "s3cret";
@@ -316,12 +317,16 @@ test("review completion invalidates only the completed PR's pull cache", async (
       const first = await fetch(`${root}/api/pulls?live=1`).then((r) => r.json());
       assert.equal(first.live, true);
       assert.equal(first.pulls.length, 2);
+      // Live state is fetched in the background (stale-while-revalidate): wait
+      // for that cycle before counting how many lookups each PR caused.
+      await awaitPullRefresh();
       const aBefore = refCounts.get(aPath) || 0;
       const bBefore = refCounts.get(bPath) || 0;
 
       emit({ type: "complete", job: "job-5720" }); // "complete", not "completed"
 
       await fetch(`${root}/api/pulls?live=1`);
+      await awaitPullRefresh();
       assert.equal(refCounts.get(aPath) || 0, aBefore + 1, "only PR A was refetched after its review completed");
       assert.equal(refCounts.get(bPath) || 0, bBefore, "PR B stayed cached");
     });

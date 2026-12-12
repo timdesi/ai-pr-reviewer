@@ -12,20 +12,33 @@
 // UI can poll cheaply; pass live=0 (or omit the client) to get local-only data.
 //
 // Rate care (issue #9): several /api/pulls callers (tab(s), SSE events) can hit
-// the endpoint at once, and the 60s TTL means a full re-fetch ~every minute. To
-// avoid a burst of duplicate Bitbucket requests that trips 429 rate limits, the
-// cache ALSO dedupes in-flight fetches: concurrent lookups of the same PR share
-// one promise instead of each starting its own GET.
+// the endpoint at once, so the cache ALSO dedupes in-flight fetches: concurrent
+// lookups of the same PR share one promise instead of each starting its own GET.
+//
+// Scale care (stale-while-revalidate): every Bitbucket request is paced
+// process-wide (bitbucket-governor: 5 starts/second), so enriching a long-lived
+// deployment's whole PR history in the request path takes minutes — far past
+// the ingress 30s timeout, which left the PRs tab permanently empty once the
+// job dir grew to a few hundred PRs. /api/pulls therefore NEVER waits for the
+// network: it returns local job data plus whatever head state is already cached
+// and kicks ONE background refresh (single-flight, paced by the governor). The
+// dashboard polls every ~30s and picks up each PR as it lands. `blocking: true`
+// preserves the old await-the-network behaviour for tests and one-shot callers.
 
 import { listJobs } from "./pipeline.js";
 import { log } from "./log.js";
 
 // Stage names that mean a review is still in flight for this PR.
 const RUNNING = new Set(["fetch", "review", "consensus", "render", "publish"]);
-const HEAD_TTL_MS = 60_000;
+// Head state is served stale while a background refresh updates it, so the TTL
+// only decides how often each PR is re-checked (not whether the UI blocks).
+const HEAD_TTL_MS = 5 * 60_000;
 // Bounded dashboard fan-out: a full re-fetch every TTL must not burst the
 // Bitbucket rate limit. Callers may still override this per call.
 const DEFAULT_PULL_CONCURRENCY = 2;
+// Never start a second refresh cycle right after one settles — a full cycle
+// over hundreds of PRs already spans minutes at the governor's 5 req/s.
+const MIN_REFRESH_GAP_MS = 30_000;
 
 // ref-key -> { ts, res: { headSha, stale, newCommits } }
 const headCache = new Map();
@@ -34,11 +47,21 @@ const inflight = new Map();
 // ref-key -> generation counter. A targeted invalidation bumps it so a fetch
 // that was already in flight cannot repopulate the freshly invalidated key.
 const headGen = new Map();
+// The single in-flight background refresh (stale-while-revalidate), if any.
+let refreshPromise = null;
+// When the last refresh settled — used to rate-limit whole cycles.
+let lastRefreshAt = 0;
+
+/** Await the in-flight background refresh (tests / one-shot ops). Never rejects. */
+export function awaitPullRefresh() {
+  return refreshPromise || Promise.resolve();
+}
 
 export function clearPullCache() {
   headCache.clear();
   inflight.clear();
   headGen.clear(); // full reset (tests / future callers)
+  lastRefreshAt = 0; // let the next call refresh immediately
 }
 
 /** Invalidate only the given PR's cached/in-flight head state (review done). */
@@ -48,6 +71,9 @@ export function clearPullCacheEntry(ref) {
   headCache.delete(key);
   inflight.delete(key);
   headGen.set(key, (headGen.get(key) || 0) + 1);
+  // A review just finished for this PR: allow the next poll to start a refresh
+  // cycle right away instead of waiting out the inter-cycle gap.
+  lastRefreshAt = 0;
 }
 
 export function keyOf(ref) {
@@ -269,10 +295,16 @@ async function fetchHeadState(client, pull) {
   const latest = pull.latestReview?.reviewedSha;
   if (headSha && latest && headSha !== latest) {
     stale = true;
-    try {
-      ({ newCommits, historyRewritten } = await commitsSince(client, pull, latest));
-    } catch (err) {
-      log.warn(`pulls: new-commits lookup failed for ${pull.key}: ${err.message}`);
+    // A merged/declined/superseded PR can never be re-reviewed, so its commit
+    // list has no action value. Skipping that second lookup nearly halves the
+    // dashboard's Bitbucket traffic in a long-lived deployment, where most
+    // historical PRs are closed.
+    if (!closed && !notFound) {
+      try {
+        ({ newCommits, historyRewritten } = await commitsSince(client, pull, latest));
+      } catch (err) {
+        log.warn(`pulls: new-commits lookup failed for ${pull.key}: ${err.message}`);
+      }
     }
   }
   return { headSha, stale, newCommits, historyRewritten, headError, branch, targetBranch, author, state, closed, notFound };
@@ -293,36 +325,105 @@ async function enrich(pulls, client, { ttlMs, concurrency }) {
   );
 }
 
+function groupByPlatform(pulls) {
+  const groups = new Map();
+  for (const p of pulls) {
+    const pf = p.platform || "bitbucket";
+    if (!groups.has(pf)) groups.set(pf, []);
+    groups.get(pf).push(p);
+  }
+  return groups;
+}
+
+/** The client for a platform, given either map (`clients`) or legacy single. */
+function clientFor(platform, { client, clients } = {}) {
+  return (clients && clients[platform]) || (client && platform === "bitbucket" ? client : null);
+}
+
+/** Enrich every platform group with its own backend client (in order). */
+async function enrichAll(pulls, opts) {
+  for (const [pf, group] of groupByPlatform(pulls)) {
+    const c = clientFor(pf, opts);
+    if (c) await enrich(group, c, opts);
+  }
+}
+
+/** Apply cached head state to a pull list, if present. Never touches the network. */
+function applyCachedHeads(pulls) {
+  for (const p of pulls) {
+    const cached = headCache.get(p.key);
+    if (cached) applyHead(p, cached.res);
+  }
+}
+
+/**
+ * Start (or join) the single background refresh cycle. Returns the cycle's
+ * promise, or null when one is already running / the inter-cycle gap has not
+ * elapsed / no client is configured. Never rejects.
+ */
+export function kickPullRefresh(
+  config,
+  { client, clients, ttlMs = HEAD_TTL_MS, concurrency = DEFAULT_PULL_CONCURRENCY } = {},
+) {
+  const anyClient = !!client || (!!clients && Object.keys(clients).length > 0);
+  if (!anyClient) return null;
+  if (refreshPromise) return refreshPromise;
+  if (Date.now() - lastRefreshAt < MIN_REFRESH_GAP_MS) return null;
+  const startedAt = Date.now();
+  refreshPromise = (async () => {
+    try {
+      // Rebuild from the jobs dir so PRs created since the last poll are picked
+      // up too; enrich() walks most-recent-first (buildPullMap's sort).
+      const pulls = buildPullMap(listJobs(config), config);
+      await enrichAll(pulls, { client, clients, ttlMs, concurrency });
+      log.info(`pulls: background refresh finished in ${Date.now() - startedAt}ms (${pulls.length} PRs)`);
+    } catch (err) {
+      log.warn(`pulls: background refresh failed: ${err?.message || err}`);
+    } finally {
+      refreshPromise = null;
+      lastRefreshAt = Date.now();
+    }
+  })();
+  return refreshPromise;
+}
+
 /**
  * Summary of every pull request the local jobs reference.
+ *
+ * Live head state is served from cache (stale-while-revalidate): the request
+ * never waits for Bitbucket. Pass `blocking: true` to await a full enrichment
+ * (tests, one-shot callers) — the server does not use it, because a full cycle
+ * over a long-lived deployment's history takes minutes.
  *
  * @param config runtime config (for job dir + per-platform base URLs)
  * @param opts.clients map of platform -> client (bitbucket, github); each pull
  *        is enriched with its own platform's client. When omitted (or with
  *        `live=0`) only local job data is returned.
  * @param opts.client legacy single Bitbucket client (kept for existing callers)
- * @param opts.live  fetch live head state (default true when a client is given)
+ * @param opts.live  use live head state (default true when a client is given)
+ * @param opts.blocking await the enrichment instead of refreshing in the
+ *        background (default false)
  * @param opts.ttlMs cache lifetime for head/res (default HEAD_TTL_MS)
  * @param opts.concurrency max parallel lookups per platform
  */
 export async function listPulls(
   config,
-  { client, clients, live = true, ttlMs = HEAD_TTL_MS, concurrency = DEFAULT_PULL_CONCURRENCY } = {},
+  {
+    client,
+    clients,
+    live = true,
+    blocking = false,
+    ttlMs = HEAD_TTL_MS,
+    concurrency = DEFAULT_PULL_CONCURRENCY,
+  } = {},
 ) {
   const pulls = buildPullMap(listJobs(config), config);
   const anyClient = !!client || (!!clients && Object.keys(clients).length > 0);
-  if (live && anyClient && pulls.length) {
-    // Enrich each platform group with its own backend client.
-    const groups = new Map();
-    for (const p of pulls) {
-      const pf = p.platform || "bitbucket";
-      if (!groups.has(pf)) groups.set(pf, []);
-      groups.get(pf).push(p);
-    }
-    for (const [pf, group] of groups) {
-      const c = (clients && clients[pf]) || (client && pf === "bitbucket" ? client : null);
-      if (c) await enrich(group, c, { ttlMs, concurrency });
-    }
+  const wantLive = live && anyClient && pulls.length > 0;
+  if (wantLive) {
+    applyCachedHeads(pulls);
+    if (blocking) await enrichAll(pulls, { client, clients, ttlMs, concurrency });
+    else kickPullRefresh(config, { client, clients, ttlMs, concurrency });
   }
-  return { pulls, live: live && anyClient };
+  return { pulls, live: wantLive, refreshing: !!refreshPromise };
 }
