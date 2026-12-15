@@ -282,22 +282,31 @@ export function createServer({ config, port = config.server.port, host = config.
   });
 
   // Keep only provided slots that name a model known to the runtime config;
-  // the vision slot additionally requires an image-capable model.
-  const normalizeModelSlots = (wanted) => {
+  // the vision slot additionally requires an image-capable model. With
+  // `allowUnchanged`, a slot whose value is already the assigned one is kept
+  // even if the config does not describe it (missing `capabilities`, or the
+  // model was removed from the config): an untouched slot must never block
+  // saving the others — that left the dashboard picker unusable on a
+  // deployment whose opencode config declares no capabilities at all.
+  const normalizeModelSlots = (wanted, { allowUnchanged = false } = {}) => {
     const out = {};
     const bad = [];
     const byId = availableById();
     const ids = new Set(byId.keys());
+    const current = allowUnchanged ? assignedModels() : {};
     for (const slot of MODEL_SLOT_KEYS) {
       const v = wanted && wanted[slot];
       if (typeof v !== "string" || !v.trim()) continue;
       const t = v.trim();
+      const unchanged = allowUnchanged && t === current[slot];
       if (!ids.has(t)) {
-        bad.push(`${slot}=${t}`);
+        if (unchanged) out[slot] = t;
+        else bad.push(`${slot}=${t}`);
         continue;
       }
       if (slot === "vision" && !byId.get(t).image) {
-        bad.push(`${slot}=${t} (not image-capable)`);
+        if (unchanged) out[slot] = t;
+        else bad.push(`${slot}=${t} (not image-capable)`);
         continue;
       }
       out[slot] = t;
@@ -630,7 +639,7 @@ export function createServer({ config, port = config.server.port, host = config.
 
       if (url === "/api/models" && method === "PUT") {
         const body = await readBody(req);
-        const { out, bad } = normalizeModelSlots(body && body.models);
+        const { out, bad } = normalizeModelSlots(body && body.models, { allowUnchanged: true });
         if (bad.length) return sendJson(res, 400, { error: `unknown model(s): ${bad.join(", ")}` });
         if (!Object.keys(out).length) return sendJson(res, 400, { error: "no model slots provided" });
         const saved = writeModelAssignments(config.models.settingsFile, out);

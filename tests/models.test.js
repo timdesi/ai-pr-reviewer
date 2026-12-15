@@ -166,6 +166,42 @@ test("server /api/models marks image-capable models and gates the vision slot", 
     assert.equal((await ok.json()).assigned.vision, "llmgw-gpt/gpt-6-luna");
     assert.equal(config.review.visionModel, "llmgw-gpt/gpt-6-luna", "applied for next reviews");
     assert.equal(readModelAssignments(settings).vision, "llmgw-gpt/gpt-6-luna", "persisted for next boot");
+
+    // An UNCHANGED slot must never block saving the others. Regression: a
+    // deployment whose opencode config declares no `capabilities` made every
+    // save fail with "vision=<id> (not image-capable)" while the user was only
+    // changing a reviewer.
+    config.review.visionModel = "llmgw-openai/deepseek-v4-pro"; // text-only per the config
+    config.models.reviewerA = "gone/removed-model"; // also absent from the config
+    // The dashboard PUTs the whole slot set (that is what used to fail).
+    const asPosted = {
+      a: config.models.reviewerA,
+      b: config.models.reviewerB,
+      c: config.models.reviewerC,
+      d: config.models.reviewerD,
+      consensus: config.models.consensus,
+      vision: config.review.visionModel,
+    };
+    const saveOthers = await fetch(`${base}/api/models`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models: { ...asPosted, b: "llmgw/claude-haiku-5-5" } }),
+    });
+    assert.equal(saveOthers.status, 200, "untouched invalid/unknown slots do not block a save");
+    const savedOthers = await saveOthers.json();
+    assert.equal(savedOthers.assigned.b, "llmgw/claude-haiku-5-5");
+    assert.equal(savedOthers.assigned.vision, "llmgw-openai/deepseek-v4-pro", "vision kept as-is");
+    assert.equal(savedOthers.assigned.a, "gone/removed-model", "unknown unchanged slot kept as-is");
+
+    // Explicitly CHANGING to a text-only vision model is still rejected.
+    config.review.visionModel = "llmgw-gpt/gpt-6-luna"; // currently image-capable
+    const stillBad = await fetch(`${base}/api/models`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models: { vision: "llmgw-openai/deepseek-v4-pro" } }),
+    });
+    assert.equal(stillBad.status, 400);
+    assert.match((await stillBad.json()).error, /not image-capable/);
   } finally {
     if (server) await new Promise((r) => server.close(r));
     for (const k of envKeys) {
