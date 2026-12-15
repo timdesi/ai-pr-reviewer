@@ -83,6 +83,12 @@ function json(name, fallback) {
   }
 }
 
+/** PUBLISH_STALE: rerun (default) | warn | skip. Unknown values fall back to rerun. */
+export function parseStalePolicy(text) {
+  const v = String(text ?? "").trim().toLowerCase();
+  return v === "warn" || v === "skip" || v === "rerun" ? v : "rerun";
+}
+
 /**
  * AUTO_REVIEW_OFF_REPOS: comma-separated `PROJECT/repo-slug` entries whose
  * automatic review trigger (reviewer added / PR opened with a reviewer / draft
@@ -218,6 +224,11 @@ export function loadConfig({ envFile } = {}) {
       // Independent GitHub publish gate: PUBLISH_TO_GITHUB=1 posts to GitHub
       // even on a Bitbucket-only pipeline (and vice versa).
       publishToGithub: bool("PUBLISH_TO_GITHUB", false),
+      // What to do when the PR head moves during a review: `rerun` (re-review
+      // the new head up to STALE_MAX_RERUNS times, then publish with a stale
+      // banner), `warn` (publish with a banner), `skip` (legacy: drop silently).
+      publishStale: parseStalePolicy(str("PUBLISH_STALE")),
+      staleMaxReruns: Math.max(0, int("STALE_MAX_RERUNS", 1)),
       // Authorization allowlist: who may trigger (and who, being added as a PR
       // reviewer, starts an auto-review). Empty = anyone.
       allowedReviewerUsers: list("ALLOWED_REVIEWER_USERS"),

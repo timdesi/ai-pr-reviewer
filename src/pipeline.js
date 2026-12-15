@@ -101,7 +101,28 @@ function rollupAgentCost(agentState, attempts) {
 
 function noop() {}
 
-export async function runReview({ ref, config, options = {} }) {
+/**
+ * Runs a review and applies the stale-head policy (PUBLISH_STALE): when the PR
+ * head moved during the review, `rerun` re-reviews the new head (at most
+ * STALE_MAX_RERUNS times) and finally publishes with a stale banner; `warn`
+ * publishes with the banner right away; `skip` keeps the legacy silent drop.
+ */
+export async function runReview(args) {
+  const { config } = args;
+  const policy = config.job?.publishStale || "rerun";
+  const maxReruns = policy === "rerun" ? (config.job?.staleMaxReruns ?? 1) : 0;
+  let attempt = 0;
+  for (;;) {
+    const lastChance = attempt >= maxReruns;
+    const staleMode = policy === "skip" ? "skip" : lastChance ? "warn" : "skip";
+    const result = await runReviewOnce({ ...args, staleMode });
+    if (!result.publish?.stale || lastChance || policy !== "rerun") return result;
+    attempt += 1;
+    log.warn(`PR head moved during review; re-reviewing new head (rerun ${attempt}/${maxReruns}).`);
+  }
+}
+
+async function runReviewOnce({ ref, config, options = {}, staleMode = "skip" }) {
   const client = createReviewClient(config, ref);
   const emit = options.emit || noop;
   const onStage = options.onStage || noop;
@@ -583,7 +604,7 @@ export async function runReview({ ref, config, options = {} }) {
     onStage("publish");
     fire("stage", { stage: "publish" });
     const publishResult = options.publish
-      ? await publishComment({ client, ref, pullRequest, report: consensus.report, reportMarkdown: commentMarkdown })
+      ? await publishComment({ client, ref, pullRequest, report: consensus.report, reportMarkdown: commentMarkdown, staleMode })
       : { published: false, stale: false, draft: path.join(jobDir, "comment-draft.md") };
     status.publish = {
       published: publishResult.published,
@@ -826,28 +847,40 @@ function describeExtractFailure(text) {
   return "no valid JSON object found in the reply";
 }
 
-async function publishComment({ client, ref, pullRequest, report, reportMarkdown }) {
+export async function publishComment({ client, ref, pullRequest, report, reportMarkdown, staleMode = "skip" }) {
   const reviewedSha = report.reviewed_sha;
+  let text = reportMarkdown;
+  let stale = false;
 
   // Re-check that the PR head did not move since the review started.
   const current = await client.getPullRequest(ref);
   const currentSha = current.fromRef?.latestCommit || current.fromRef?.id;
   if (currentSha && reviewedSha && currentSha !== reviewedSha) {
+    if (staleMode !== "warn") {
+      log.warn(
+        `Stale review: PR head moved from ${reviewedSha.slice(0, 8)} to ${currentSha.slice(0, 8)}; not publishing.`,
+      );
+      return { published: false, stale: true, reason: "PR head changed during review" };
+    }
     log.warn(
-      `Stale review: PR head moved from ${reviewedSha.slice(0, 8)} to ${currentSha.slice(0, 8)}; not publishing.`,
+      `Stale review: PR head moved from ${reviewedSha.slice(0, 8)} to ${currentSha.slice(0, 8)}; publishing with a stale banner.`,
     );
-    return { published: false, stale: true, reason: "PR head changed during review" };
+    stale = true;
+    text =
+      `> ⚠️ **Possibly outdated:** reviewed \`${reviewedSha.slice(0, 8)}\`, but the PR has since moved to ` +
+      `\`${currentSha.slice(0, 8)}\`. Findings may no longer apply; comment \`/ai-review\` to re-run.\n\n` +
+      reportMarkdown;
   }
 
   const comment = await client.postPullRequestComment({
     ...ref,
-    text: reportMarkdown,
+    text,
   });
   const commentId = comment.id;
   log.info(`Published comment #${commentId} on PR #${ref.prId}`);
   return {
     published: true,
-    stale: false,
+    stale,
     commentId,
     url: prCommentUrl({ ref, pullRequest, client, commentId }),
   };

@@ -135,6 +135,7 @@ function printSummary(result, { startedAt, publish }) {
   if (p.published) {
     console.log(`  ${ui.green("✔ Published")} comment ${ui.bold(`#${p.commentId}`)}`);
     console.log(`    ${ui.cyan(p.url)}`);
+    if (p.stale) console.log(`    ${ui.yellow("⚠ PR head moved during review — posted with a stale banner")}`);
   } else {
     const why = p.stale ? ui.yellow("skipped — PR head changed during review") : "";
     console.log(`  ${ui.dim("Publication")}  ${ui.yellow("dry run")} — draft kept at ${ui.cyan(`${jobDir}/comment-draft.md`)} ${why}`);
